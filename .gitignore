@@ -1,0 +1,19 @@
+# virtual environment
+.venv/
+venv/
+env/
+
+# python
+__pycache__/
+*.pyc
+
+# game data (the leaderboard is created on the stall laptop, not part of the code)
+leaderboard.json
+leaderboard.json.bak
+leaderboard.json.tmp
+
+# editor / OS junk
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
