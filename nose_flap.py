@@ -19,8 +19,15 @@ import sys
 import time
 from types import SimpleNamespace
 
+from functools import lru_cache
+
 import cv2
 import numpy as np
+
+try:                                   # Pillow gives us a nice font; the game still runs without it
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:
+    Image = ImageDraw = ImageFont = None
 
 # ======================================================================================
 #  SETTINGS (everything you might want to tweak lives here)
@@ -32,12 +39,16 @@ BX = 120                   # character x position
 ROUND_CROP = False         # True = crop the character image to a circle (good for face photos)
 CAM_INDEX = 0              # try 1 if the wrong camera opens
 
-# --- difficulty: everything ramps up smoothly until the score reaches RAMP_SCORE ---
-SPEED0, SPEED1 = 2.8, 5.5          # pillar speed at the start / at full difficulty
+# --- difficulty ---
+SPEED0 = 2.8                       # pillar speed at the start
+SPEED_RAMP_SCORE = 15              # up to this score speed rises a little with every point...
+SPEED_AT_RAMP = 4.2                # ...reaching this speed
+SPEED_ACCEL = 0.0012               # after that it keeps speeding up smoothly every frame (like Chrome's dino game)
+SPEED_MAX = 7.0                    # top speed
 GAP0, GAP_MIN = 200, 150           # up-down opening between pillars: start / smallest
+RAMP_SCORE = 30                    # the opening shrinks until this score
 SPACING0 = 240                     # side-to-side distance between pillars at the start
 SPACE_PER_SPEED = 45               # extra pixels of spacing per +1 speed (keeps reaction time fair)
-RAMP_SCORE = 30                    # score where difficulty stops increasing
 WARM_PILLARS, WARM_GAP_BONUS = 3, 40   # the first few pillars have a wider opening
 
 # --- controls ---
@@ -46,7 +57,7 @@ SENS_DEFAULT = 6
 NOSE_SMOOTH = 0.5          # 0..1, lower = smoother but laggier nose tracking
 DEAD_ZONE = 0.004          # ignore tiny nose jitters (fraction of camera frame)
 FOLLOW = 0.3               # how quickly the character follows the nose
-CALIB_FRAMES = 45          # frames of "hold still" needed to calibrate
+CALIB_FRAMES = 15          # frames of "hold still" needed to calibrate (about half a second)
 COUNT_STEP = 40            # length of each 3-2-1 beat (in 1/60 s units)
 
 # --- competitive mode ---
@@ -120,27 +131,71 @@ def put_block(tex, y, x, block):
     tex[y:y + h, x:x + w, 3] = 255
 
 
+def _font_path(kind):
+    """Bundled Poppins first (assets/fonts), then Segoe UI on Windows."""
+    name = "Poppins-Bold.ttf" if kind == "bold" else "Poppins-Medium.ttf"
+    for p in (os.path.join(ASSETS, "fonts", name),
+              r"C:\Windows\Fonts\segoeuib.ttf" if kind == "bold" else r"C:\Windows\Fonts\segoeui.ttf"):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+@lru_cache(maxsize=None)
+def _font(kind, px):
+    p = _font_path(kind)
+    if ImageFont is None or p is None:
+        return None
+    try:
+        return ImageFont.truetype(p, px)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1024)
+def _label(s, px, color, kind):
+    """Pre-render a piece of text (with a dark outline) as a BGRA patch. Cached, so it is cheap every frame."""
+    f = _font(kind, px)
+    sw = max(2, px // 11)                                     # outline thickness
+    asc, desc = f.getmetrics()
+    w, h = int(f.getlength(s)) + 2 * sw + 2, asc + desc + 2 * sw
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text((sw + 1, sw + asc), s, font=f, fill=(color[2], color[1], color[0], 255),
+                            anchor="ls", stroke_width=sw, stroke_fill=(29, 43, 58, 255))
+    cap = -f.getbbox("H", anchor="ls")[1]                     # cap height, used to centre text vertically
+    return np.array(im)[:, :, [2, 1, 0, 3]].copy(), sw + 1, sw + asc, cap
+
+
+def _put_text(img, s, x, cy, scale, th, color, align):
+    """Draw text. align: 'c' = x is the centre, 'l' = x is the left edge, 'r' = x is the right edge."""
+    kind = "bold" if th >= 2 else "medium"
+    px = max(10, int(round(scale * 32)))
+    if _font(kind, px) is None:                               # no font available: old OpenCV text
+        font = cv2.FONT_HERSHEY_DUPLEX
+        (w, h), _ = cv2.getTextSize(s, font, scale, th)
+        ox = int(x - w // 2) if align == "c" else int(x - w) if align == "r" else int(x)
+        org = (ox, int(cy + h // 2))
+        cv2.putText(img, s, org, font, scale, (58, 43, 29), th + 4, cv2.LINE_AA)
+        cv2.putText(img, s, org, font, scale, color, th, cv2.LINE_AA)
+        return
+    patch, ox, base, cap = _label(s, px, tuple(int(c) for c in color), kind)
+    w = patch.shape[1]
+    x0 = int(x - w / 2) if align == "c" else int(x - w + ox) if align == "r" else int(x - ox)
+    overlay(img, patch, x0, int(cy + cap / 2 - base))
+
+
 def text(img, s, center, scale=0.8, th=2, color=CREAM):
-    font = cv2.FONT_HERSHEY_DUPLEX
-    (w, h), _ = cv2.getTextSize(s, font, scale, th)
-    org = (int(center[0] - w // 2), int(center[1] + h // 2))
-    cv2.putText(img, s, org, font, scale, (58, 43, 29), th + 4, cv2.LINE_AA)
-    cv2.putText(img, s, org, font, scale, color, th, cv2.LINE_AA)
+    _put_text(img, s, center[0], center[1], scale, th, color, "c")
 
 
 def text_l(img, s, x, cy, scale=0.8, th=2, color=CREAM):
     """Left-aligned text, vertically centred on cy."""
-    font = cv2.FONT_HERSHEY_DUPLEX
-    (w, h), _ = cv2.getTextSize(s, font, scale, th)
-    org = (int(x), int(cy + h // 2))
-    cv2.putText(img, s, org, font, scale, (58, 43, 29), th + 4, cv2.LINE_AA)
-    cv2.putText(img, s, org, font, scale, color, th, cv2.LINE_AA)
+    _put_text(img, s, x, cy, scale, th, color, "l")
 
 
 def text_r(img, s, x, cy, scale=0.8, th=2, color=CREAM):
     """Right-aligned text (right edge at x), vertically centred on cy."""
-    (w, _), _ = cv2.getTextSize(s, cv2.FONT_HERSHEY_DUPLEX, scale, th)
-    text_l(img, s, x - w, cy, scale, th, color)
+    _put_text(img, s, x, cy, scale, th, color, "r")
 
 
 def dim(img, k=0.35):
@@ -148,11 +203,14 @@ def dim(img, k=0.35):
 
 
 def level(score):
-    """Speed, opening and pillar spacing for a given score (the difficulty ramp)."""
+    """The up-down opening between pillars shrinks as your score grows."""
     t = min(score, RAMP_SCORE) / RAMP_SCORE
-    speed = SPEED0 + (SPEED1 - SPEED0) * t
-    return {"speed": speed, "gap": GAP0 - (GAP0 - GAP_MIN) * t,
-            "spacing": SPACING0 + (speed - SPEED0) * SPACE_PER_SPEED}
+    return {"gap": GAP0 - (GAP0 - GAP_MIN) * t}
+
+
+def spacing_for(speed):
+    """Faster pillars are placed a bit farther apart, so you still get time to react."""
+    return SPACING0 + (speed - SPEED0) * SPACE_PER_SPEED
 
 
 def medal_for(score):
@@ -616,6 +674,7 @@ class Game:
     # ---- flow helpers ----
     def reset_run(self):
         self.bird_y, self.tilt, self.pipes, self.score, self.spawned = H / 2, 0.0, [], 0, 0
+        self.speed = SPEED0
         self.popups = []
 
     def begin_player(self):
@@ -645,7 +704,7 @@ class Game:
         gap = lv["gap"] + (WARM_GAP_BONUS if self.spawned < WARM_PILLARS else 0)
         lo, hi = gap / 2 + 50, H - gap / 2 - 50
         prev = self.pipes[-1]["gap_y"] if self.pipes else H / 2
-        jump = max(140, 260 - (lv["speed"] - SPEED0) * 35)   # fast pillars can't jump as far up/down
+        jump = max(140, 260 - (self.speed - SPEED0) * 35)   # fast pillars can't jump as far up/down
         lo, hi = max(lo, prev - jump), min(hi, prev + jump)
         if lo > hi:
             lo = hi = (lo + hi) / 2
@@ -730,10 +789,13 @@ class Game:
             prev = self.bird_y
             self.bird_y += (target - self.bird_y) * min(1.0, FOLLOW * dt)
             self.tilt = max(-0.5, min(0.7, (self.bird_y - prev) * 0.08))
-            lv = level(self.score)
-            if not self.pipes or self.pipes[-1]["x"] < W - lv["spacing"]:
+            if self.score < SPEED_RAMP_SCORE:                   # first 15 points: a little faster with every point
+                self.speed = SPEED0 + (SPEED_AT_RAMP - SPEED0) * self.score / SPEED_RAMP_SCORE
+            else:                                               # after that: keeps accelerating, like the dino game
+                self.speed = min(SPEED_MAX, max(self.speed, SPEED_AT_RAMP) + SPEED_ACCEL * dt)
+            if not self.pipes or self.pipes[-1]["x"] < W - spacing_for(self.speed):
                 self.pipes.append(self.new_pipe())
-            speed = lv["speed"] * dt
+            speed = self.speed * dt
             for p in self.pipes:
                 p["x"] -= speed
                 if not p["passed"] and p["x"] + PX1 < BX - R:
