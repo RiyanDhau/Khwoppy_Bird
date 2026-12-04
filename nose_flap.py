@@ -33,6 +33,9 @@ except ImportError:
 #  SETTINGS (everything you might want to tweak lives here)
 # ======================================================================================
 W, H = 480, 640            # game size in pixels
+COL_W = W
+CAM_DIM = 0.4
+GAME_OVER_STATES = ("over", "name")
 CS = 64                    # character size (longest side)
 R = 20                     # character hit radius (bigger = harder)
 BX = 120                   # character x position
@@ -52,11 +55,15 @@ SPACE_PER_SPEED = 45               # extra pixels of spacing per +1 speed (keeps
 WARM_PILLARS, WARM_GAP_BONUS = 3, 40   # the first few pillars have a wider opening
 
 # --- controls ---
-SENS_RANGES = np.linspace(0.30, 0.08, 10)   # sensitivity levels 1..10 (10 = most sensitive)
+SENS_ZOOM = np.linspace(1.0, 2.0, 10)
 SENS_DEFAULT = 6
 NOSE_SMOOTH = 0.5          # 0..1, lower = smoother but laggier nose tracking
-DEAD_ZONE = 0.004          # ignore tiny nose jitters (fraction of camera frame)
 FOLLOW = 0.3               # how quickly the character follows the nose
+MAX_FACES = 4
+LOCK_REACH = 1.5
+LOST_GRACE_S = 0.4
+RELOCK_S = 1.5
+NOSE_TIP, EYE_OUTER_L, EYE_OUTER_R = 1, 33, 263
 CALIB_FRAMES = 15          # frames of "hold still" needed to calibrate (about half a second)
 COUNT_STEP = 40            # length of each 3-2-1 beat (in 1/60 s units)
 
@@ -393,12 +400,37 @@ def find_asset(stem):
 
 def default_background():
     sky = grad(H, W, [(0, (232, 211, 143)), (1, (193, 231, 246))], vertical=True)
-    for x, peak, hw in [(60, 300, 170), (240, 250, 200), (420, 320, 160)]:
+    for fx, peak, hw in [(0.125, 300, 170), (0.5, 250, 200), (0.875, 320, 160)]:
+        x = int(W * fx)
         cv2.fillPoly(sky, [np.array([[x - hw, 480], [x, peak], [x + hw, 480]], np.int32)], (217, 199, 184), cv2.LINE_AA)
         k = int((480 - peak) * .22)
         cv2.fillPoly(sky, [np.array([[x, peak], [x - int(hw * .22), peak + k], [x + int(hw * .22), peak + k]], np.int32)],
                      (255, 255, 255), cv2.LINE_AA)
     return sky
+
+
+def cover_crop(img):
+    h, w = img.shape[:2]
+    s = max(W / w, H / h)
+    img = cv2.resize(img, (max(W, round(w * s)), max(H, round(h * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+    y0, x0 = (img.shape[0] - H) // 2, (img.shape[1] - W) // 2
+    return img[y0:y0 + H, x0:x0 + W]
+
+
+def zoom_center(img, z):
+    if z <= 1.0:
+        return img
+    h, w = img.shape[:2]
+    cw, ch = round(w / z), round(h / z)
+    x0, y0 = (w - cw) // 2, (h - ch) // 2
+    return cv2.resize(img[y0:y0 + ch, x0:x0 + cw], (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def cam_to_screen(nx, ny, cw, ch, z):
+    s = max(W / cw, H / ch)
+    x = nx * cw * s - (max(W, round(cw * s)) - W) / 2
+    y = ny * ch * s - (max(H, round(ch * s)) - H) / 2
+    return W / 2 + z * (x - W / 2), H / 2 + z * (y - H / 2)
 
 
 def load_background():
@@ -407,11 +439,7 @@ def load_background():
     if img is None:
         print("No assets/background.* found, using the built-in background.")
         return default_background()
-    h, w = img.shape[:2]
-    s = max(W / w, H / h)
-    img = cv2.resize(img, (max(W, round(w * s)), max(H, round(h * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-    y0, x0 = (img.shape[0] - H) // 2, (img.shape[1] - W) // 2
-    return img[y0:y0 + H, x0:x0 + W].copy()
+    return cover_crop(img).copy()
 
 
 def load_character():
@@ -601,9 +629,10 @@ def draw_bird(f, A, y, tilt, x=BX):
     overlay(f, spr, int(x - S // 2), int(y) - S // 2)
 
 
-def render(A, pipes, bird_y, tilt, score, show_score=True):
+def render(A, pipes, bird_y, tilt, score, show_score=True, bg=None, bird_x=BX):
+    bg = A["bg"] if bg is None else bg
     t = min(score, 40) / 40                                   # background slowly turns to dusk as you score
-    f = A["bg"].copy() if t == 0 else cv2.addWeighted(A["bg"], 1 - .3 * t, A["tint"], .3 * t, 0)
+    f = bg.copy() if t == 0 else cv2.addWeighted(bg, 1 - .3 * t, A["tint"], .3 * t, 0)
     for p in pipes:
         x = int(p["x"])
         top_h, bot_y = int(p["gap_y"] - p["gap"] / 2), int(p["gap_y"] + p["gap"] / 2)
@@ -611,16 +640,20 @@ def render(A, pipes, bird_y, tilt, score, show_score=True):
         overlay(f, A["plinth"], x - 8, H - 46)
         overlay(f, A["pillar_f"], x, top_h - H)               # upper pillar (flipped)
         overlay(f, A["plinth_f"], x - 8, 0)
-    draw_bird(f, A, bird_y, tilt)
+    draw_bird(f, A, bird_y, tilt, bird_x)
     if show_score:
         text(f, str(score), (W // 2, 80), 1.8, 3)
     return f
 
 
-def draw_board(A, rows, hl=None, title="LEADERBOARD", sub=None, footer=None):
-    f = A["bg_dim"].copy()
+def col_x(x):
+    return (W - COL_W) // 2 + x
+
+
+def draw_board(A, rows, hl=None, title="LEADERBOARD", sub=None, footer=None, bg=None):
+    f = (A["bg_dim"] if bg is None else bg).copy()
     text(f, title, (W // 2, 55), 1.1, 2)
-    cv2.line(f, (60, 85), (W - 60, 85), BRASS, 2, cv2.LINE_AA)
+    cv2.line(f, (col_x(60), 85), (col_x(COL_W - 60), 85), BRASS, 2, cv2.LINE_AA)
     if sub:
         text(f, sub, (W // 2, 112), 0.65, 1, BRASS_L)
     if not rows:
@@ -630,15 +663,15 @@ def draw_board(A, rows, hl=None, title="LEADERBOARD", sub=None, footer=None):
     for i, r in enumerate(rows[:10]):
         cy = 150 + i * 44
         mine = hl is not None and r["name"].strip().casefold() == hl.strip().casefold()
-        bar = np.zeros((38, W - 60, 3), np.uint8)
+        bar = np.zeros((38, COL_W - 60, 3), np.uint8)
         bar[:] = BRASS_D if mine else ((20, 30, 46) if i % 2 == 0 else (30, 42, 62))
-        f[cy - 19:cy + 19, 30:W - 30] = bar
-        text_l(f, str(i + 1), 44, cy, 0.8, 2, rank_cols[i] if i < 3 else CREAM)
-        text_l(f, r["name"], 90, cy, 0.7, 1)
+        f[cy - 19:cy + 19, col_x(30):col_x(COL_W - 30)] = bar
+        text_l(f, str(i + 1), col_x(44), cy, 0.8, 2, rank_cols[i] if i < 3 else CREAM)
+        text_l(f, r["name"], col_x(90), cy, 0.7, 1)
         m = medal_for(r["score"])
         if m is not None:
-            draw_medal(f, W - 120, cy, 8, m, ribbon=False)
-        text_r(f, str(r["score"]), W - 44, cy, 0.8, 2, BRASS_L)
+            draw_medal(f, col_x(COL_W - 120), cy, 8, m, ribbon=False)
+        text_r(f, str(r["score"]), col_x(COL_W - 44), cy, 0.8, 2, BRASS_L)
     if footer:
         text(f, footer, (W // 2, H - 28), 0.55, 1)
     return f
@@ -662,7 +695,8 @@ class Game:
         self.center, self.ref_fs, self.ny_s, self.fs_s = 0.5, None, None, None
         self.face = None
         self.mouse_y = H / 2
-        self.preview = None
+        self.preview = self.cam_bg = self.nose_s = self.lock = None
+        self.lock_t = 0.0
         self.best = self.fin = 0
         self.timer, self.last_n = 0.0, None
         self.toast = ("", 0)
@@ -674,12 +708,14 @@ class Game:
     # ---- flow helpers ----
     def reset_run(self):
         self.bird_y, self.tilt, self.pipes, self.score, self.spawned = H / 2, 0.0, [], 0, 0
+        self.bird_x = BX
         self.speed = SPEED0
         self.popups = []
 
     def begin_player(self):
         """Start a turn: calibrate on this player's face, then count down."""
         self.reset_run()
+        self.lock = self.nose_s = None
         if self.use_mouse:
             self.start_count()
         else:
@@ -691,6 +727,7 @@ class Game:
 
     def go_menu(self, now):
         self.state, self.menu_t0 = "menu", now
+        self.lock = self.nose_s = None
         self.reset_run()
 
     def say(self, msg, now, secs=1.6):
@@ -739,17 +776,25 @@ class Game:
         """face = (nose_x, nose_y, face_size) from the camera, or None if no face was found."""
         self.now, self.face = now, face
         if face is not None:
-            _, ny, fs = face
+            _, ny, fs, sx, sy = face
             self.ny_s = ny if self.ny_s is None else self.ny_s + (ny - self.ny_s) * NOSE_SMOOTH
             self.fs_s = fs if self.fs_s is None else self.fs_s + (fs - self.fs_s) * NOSE_SMOOTH
+            if self.nose_s is None:
+                self.nose_s = (sx, sy)
+            else:
+                self.nose_s = (self.nose_s[0] + (sx - self.nose_s[0]) * NOSE_SMOOTH,
+                               self.nose_s[1] + (sy - self.nose_s[1]) * NOSE_SMOOTH)
         for p in self.popups:
             p["age"] += dt
         self.popups = [p for p in self.popups if p["age"] < p["life"]]
         st = self.state
 
+        if st in ("calib", "count", "next") and face is not None and not self.use_mouse:
+            self.place_on_nose()
+
         if st == "calib":
             if face is not None:
-                _, ny, fs = face
+                _, ny, fs, _, _ = face
                 if self.samples and abs(ny - sum(self.samples) / len(self.samples)) > 0.04:
                     self.samples, self.sizes = [], []          # they moved: start counting again
                 self.samples.append(ny)
@@ -772,22 +817,14 @@ class Game:
                 self.popup("GO!")
 
         elif st == "play":
-            if self.use_mouse:
-                target = self.mouse_y
-            elif self.ny_s is not None:
-                rng = SENS_RANGES[self.lb.sens - 1]
-                if self.ref_fs and self.fs_s:                   # farther from the camera = nose moves less, so adapt
-                    rng *= max(0.6, min(1.8, self.fs_s / self.ref_fs))
-                off = self.ny_s - self.center
-                off = math.copysign(max(0.0, abs(off) - DEAD_ZONE), off)
-                target = H / 2 + off / rng * (H / 2)
-            else:
-                target = self.bird_y
             if not self.use_mouse and face is None:
                 return                                          # face lost: pause the whole game (fair!)
-            target = max(R, min(H - R, target))
             prev = self.bird_y
-            self.bird_y += (target - self.bird_y) * min(1.0, FOLLOW * dt)
+            if self.use_mouse:
+                target = max(R, min(H - R, self.mouse_y))
+                self.bird_y += (target - self.bird_y) * min(1.0, FOLLOW * dt)
+            else:
+                self.place_on_nose()
             self.tilt = max(-0.5, min(0.7, (self.bird_y - prev) * 0.08))
             if self.score < SPEED_RAMP_SCORE:                   # first 15 points: a little faster with every point
                 self.speed = SPEED0 + (SPEED_AT_RAMP - SPEED0) * self.score / SPEED_RAMP_SCORE
@@ -798,11 +835,11 @@ class Game:
             speed = self.speed * dt
             for p in self.pipes:
                 p["x"] -= speed
-                if not p["passed"] and p["x"] + PX1 < BX - R:
+                if not p["passed"] and p["x"] + PX1 < self.bird_x - R:
                     p["passed"] = True
                     self.scored()
                 half = p["gap"] / 2
-                hit_x = p["x"] + PX0 < BX + R * .85 and p["x"] + PX1 > BX - R * .85
+                hit_x = p["x"] + PX0 < self.bird_x + R * .85 and p["x"] + PX1 > self.bird_x - R * .85
                 if hit_x and (self.bird_y - R * .85 < p["gap_y"] - half or self.bird_y + R * .85 > p["gap_y"] + half):
                     self.fin = self.score
                     self.best = max(self.best, self.score)
@@ -818,6 +855,31 @@ class Game:
 
         elif st == "name" and now - self.name_t > NAME_TIMEOUT:
             self.note, self.state = "Score not saved", "next"
+
+    def track(self, faces, now, aspect):
+        if self.lock is not None and now - self.lock_t > RELOCK_S:
+            self.lock = None
+        if self.lock is None:
+            pick = max(faces, key=lambda c: c[2], default=None)
+        else:
+            lx, ly, lfs = self.lock
+
+            def dist(c):
+                return math.hypot((c[0] - lx) * aspect, c[1] - ly)
+
+            near = [c for c in faces if dist(c) < LOCK_REACH * lfs]
+            pick = min(near, key=dist, default=None)
+        if pick is not None:
+            self.lock, self.lock_t = pick, now
+            return pick
+        if self.lock is not None and now - self.lock_t <= LOST_GRACE_S:
+            return self.lock
+        return None
+
+    def place_on_nose(self):
+        if self.nose_s is not None:
+            self.bird_x = max(R, min(W - R, self.nose_s[0]))
+            self.bird_y = max(R, min(H - R, self.nose_s[1]))
 
     # ---- keyboard ----
     def handle_key(self, key, now):
@@ -903,24 +965,35 @@ class Game:
             self.name_err = ""
 
     # ---- drawing ----
+    def scene(self):
+        if self.cam_bg is None or self.state in GAME_OVER_STATES:
+            return self.A["bg"]
+        return self.cam_bg
+
+    def scene_dim(self):
+        if self.cam_bg is None or self.state in GAME_OVER_STATES:
+            return self.A["bg_dim"].copy()
+        return cv2.convertScaleAbs(self.cam_bg, alpha=CAM_DIM)
+
     def draw(self, now):
         st, A = self.state, self.A
         if st == "menu":
             return self.draw_menu(now)
         if st == "board":
             foot = "SPACE: next player    M: menu" if self.board_next else "SPACE: back to menu"
-            return draw_board(A, self.lb.best(), self.hl, sub=self.board_msg or None, footer=foot)
+            return draw_board(A, self.lb.best(), self.hl, sub=self.board_msg or None, footer=foot, bg=self.scene_dim())
         if st == "name":
             return self.draw_name(now)
         if st == "confirm":
-            f = A["bg_dim"].copy()
+            f = self.scene_dim()
             text(f, "Reset leaderboard?", (W // 2, 260), 1.0, 2)
             text(f, "Y  yes, delete all scores", (W // 2, 330), 0.7, 1, BRASS_L)
             text(f, "any other key  cancel", (W // 2, 370), 0.7, 1)
             return f
 
         playing = st in ("play", "dying")
-        f = render(A, self.pipes if playing or st == "over" else [], self.bird_y, self.tilt, self.score, playing)
+        f = render(A, self.pipes if playing or st == "over" else [], self.bird_y, self.tilt, self.score, playing,
+                   self.scene(), self.bird_x)
         if playing:
             self.draw_popups(f)
         if st == "calib":
@@ -955,7 +1028,7 @@ class Game:
             dim(f, .6)
             text(f, "PAUSED", (W // 2, H // 2 - 25), 1.2, 2)
             text(f, "Can't see your face", (W // 2, H // 2 + 25), 0.75, 1)
-        if self.preview is not None and st in ("calib", "count", "play", "dying", "over", "next"):
+        if self.preview is not None and st == "over":
             draw_preview(f, self.preview)
         if now < self.toast[1]:
             text(f, self.toast[0], (W // 2, 28), 0.6, 1, BRASS_L)
@@ -972,14 +1045,14 @@ class Game:
         A = self.A
         rows = self.lb.best()
         if rows and int((now - self.menu_t0) / 6) % 2 == 1:     # alternate with the leaderboard to attract people
-            return draw_board(A, rows, title="LEADERBOARD", footer="Press 1 or 2 to play")
-        f = A["bg_dim"].copy()
+            return draw_board(A, rows, title="LEADERBOARD", footer="Press 1 or 2 to play", bg=self.scene_dim())
+        f = self.scene_dim()
         draw_bird(f, A, 150 + 8 * math.sin(now * 2.5), 0.0, W // 2)
         text(f, "KHWOPPY BIRD", (W // 2, 255), 1.5, 3)
         text(f, "Fly with your nose!", (W // 2, 303), 0.8, 1, BRASS_L)
         for i, (k, label) in enumerate([("1", "Practice"), ("2", "Competitive"), ("L", "Leaderboard")]):
-            text_l(f, k, 130, 385 + i * 50, 0.9, 2, BRASS_L)
-            text_l(f, label, 185, 385 + i * 50, 0.9, 1)
+            text_l(f, k, col_x(130), 385 + i * 50, 0.9, 2, BRASS_L)
+            text_l(f, label, col_x(185), 385 + i * 50, 0.9, 1)
         text(f, "F fullscreen    S sound    + / - sensitivity", (W // 2, H - 52), 0.5, 1)
         text(f, "Q  quit", (W // 2, H - 26), 0.5, 1)
         if now < self.toast[1]:
@@ -1013,10 +1086,10 @@ class Game:
             draw_medal(f, W // 2, 235, 20, m)
         text(f, f"You'd be #{self.lb.rank_for_score(sc)}!", (W // 2, 305), 0.95, 2, BRASS_L)
         text(f, "Type your name", (W // 2, 360), 0.8, 1)
-        cv2.rectangle(f, (60, 385), (W - 60, 435), BRASS, 2)
+        cv2.rectangle(f, (col_x(60), 385), (col_x(COL_W - 60), 435), BRASS, 2)
         shown = self.name_buf + ("_" if int(now * 2) % 2 == 0 and len(self.name_buf) < NAME_MAX else "")
-        text_l(f, shown, 76, 410, 0.95, 2)
-        text_r(f, f"{len(self.name_buf)}/{NAME_MAX}", W - 70, 458, 0.45, 1)
+        text_l(f, shown, col_x(76), 410, 0.95, 2)
+        text_r(f, f"{len(self.name_buf)}/{NAME_MAX}", col_x(COL_W - 70), 458, 0.45, 1)
         if self.name_err:
             text(f, self.name_err, (W // 2, 465), 0.65, 1, (90, 90, 240))
         text(f, "ENTER  save        ESC  skip", (W // 2, 530), 0.6, 1)
@@ -1026,7 +1099,43 @@ class Game:
 # ======================================================================================
 #  main loop: camera in, frames out
 # ======================================================================================
+def screen_size():
+    try:
+        import pygame
+    except ImportError:
+        return W, H
+    try:
+        pygame.display.init()
+        sizes = pygame.display.get_desktop_sizes()
+        pygame.display.quit()
+    except pygame.error:
+        return W, H
+    return max(sizes, key=lambda s: s[0] * s[1], default=(W, H))
+
+
+def fit_to_screen(frame, screen, fill, view=None):
+    fh, fw = frame.shape[:2]
+    sw, sh = screen
+    scale = max(1.0, min(sw / fw, sh / fh))
+    gw, gh = round(fw * scale), round(fh * scale)
+    sw, sh = (max(sw, gw), max(sh, gh)) if fill else (gw, gh)
+    ox, oy = (sw - gw) // 2, (sh - gh) // 2
+    if view is not None:
+        view.scale, view.ox, view.oy = scale, ox, oy
+    if (sw, sh) == (fw, fh):
+        return frame
+    canvas = np.empty((sh, sw, 3), np.uint8)
+    if (sw, sh) != (gw, gh):
+        blur = cv2.resize(frame, (max(1, fw // 24), max(1, fh // 24)), interpolation=cv2.INTER_AREA)
+        canvas[:] = cv2.convertScaleAbs(cv2.resize(blur, (sw, sh), interpolation=cv2.INTER_LINEAR), alpha=0.5)
+    canvas[oy:oy + gh, ox:ox + gw] = cv2.resize(frame, (gw, gh), interpolation=cv2.INTER_LINEAR)
+    return canvas
+
+
 def main():
+    global W
+    screen = screen_size()
+    W = max(W, round(H * screen[0] / screen[1]))
     use_mouse = "--mouse" in sys.argv
     A = load_assets()
     lb, sfx = Leaderboard(DATA), Sfx()
@@ -1037,19 +1146,21 @@ def main():
             import mediapipe as mp
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            mesh = mp.solutions.face_mesh.FaceMesh(max_num_faces=1, min_detection_confidence=0.5,
+            mesh = mp.solutions.face_mesh.FaceMesh(max_num_faces=MAX_FACES, min_detection_confidence=0.5,
                                                    min_tracking_confidence=0.5)
         else:
             print("Could not open the camera, falling back to mouse control.")
             cap, use_mouse = None, True
 
     g = Game(A, lb, sfx, use_mouse)
-    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+    view = SimpleNamespace(scale=1.0, ox=0, oy=0)
+    win_flags = cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL
+    cv2.namedWindow(WIN, win_flags)
     cv2.resizeWindow(WIN, W, H)
-    cv2.setMouseCallback(WIN, lambda e, x, y, fl, pa: setattr(g, "mouse_y", y))
+    cv2.setMouseCallback(WIN, lambda e, x, y, fl, pa: setattr(g, "mouse_y", (y - view.oy) / view.scale))
     two_windows, shown_board, is_full = "--board" in sys.argv, None, False
     if two_windows:
-        cv2.namedWindow(BOARD_WIN, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+        cv2.namedWindow(BOARD_WIN, win_flags)
         cv2.resizeWindow(BOARD_WIN, W, H)
 
     last = time.time()
@@ -1059,6 +1170,7 @@ def main():
         last = now
 
         face = None
+        zoom = SENS_ZOOM[lb.sens - 1]
         if cap is not None:
             ok, cam = cap.read()
             if ok:
@@ -1066,18 +1178,21 @@ def main():
                 res = mesh.process(cv2.cvtColor(cam, cv2.COLOR_BGR2RGB))
                 ch, cw = cam.shape[:2]
                 g.preview = cv2.resize(cam, (PREV_W, PREV_H))
-                if res.multi_face_landmarks:
-                    lm = res.multi_face_landmarks[0].landmark
-                    nx, ny = lm[1].x, lm[1].y                           # landmark 1 = nose tip
-                    # face size = distance between the outer eye corners (relative to frame height)
-                    fs = math.hypot((lm[33].x - lm[263].x) * cw, (lm[33].y - lm[263].y) * ch) / ch
-                    face = (nx, ny, fs)
-                    cv2.circle(g.preview, (int(nx * PREV_W), int(ny * PREV_H)), 5, (61, 122, 255), -1)
+                faces = []
+                for marks in res.multi_face_landmarks or []:
+                    lm = marks.landmark
+                    eye_l, eye_r = lm[EYE_OUTER_L], lm[EYE_OUTER_R]
+                    fs = math.hypot((eye_l.x - eye_r.x) * cw, (eye_l.y - eye_r.y) * ch) / ch
+                    faces.append((lm[NOSE_TIP].x, lm[NOSE_TIP].y, fs))
+                picked = g.track(faces, now, cw / ch)
+                if picked is not None:
+                    face = (*picked, *cam_to_screen(picked[0], picked[1], cw, ch, zoom))
+                g.cam_bg = zoom_center(cover_crop(cam), zoom)
 
         g.update(dt, now, face)
-        cv2.imshow(WIN, g.draw(now))
+        cv2.imshow(WIN, fit_to_screen(g.draw(now), screen, is_full, view))
         if two_windows and shown_board != (lb.version, g.hl):
-            cv2.imshow(BOARD_WIN, draw_board(A, lb.best(), g.hl, footer="Khwoppy Bird"))
+            cv2.imshow(BOARD_WIN, fit_to_screen(draw_board(A, lb.best(), g.hl, footer="Khwoppy Bird"), screen, False))
             shown_board = (lb.version, g.hl)
 
         key = cv2.waitKey(1) & 0xFF
