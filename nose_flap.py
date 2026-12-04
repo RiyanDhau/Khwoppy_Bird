@@ -76,10 +76,9 @@ MEDALS = [                 # (score needed, name, BGR colour)
     (25, "GOLD", (40, 200, 255)),
     (40, "LEGEND", (230, 200, 90)),
 ]
-# Names containing these are refused. Add or remove words as you like (lowercase).
-BLOCK_SUBSTR = ["fuck", "bitch", "pussy", "asshole", "whore", "nigg", "cunt", "machikne", "jerkoff"]
-BLOCK_WORD = ["shit", "shitty", "dick", "cock", "ass", "sex", "porn", "rape", "fag", "slut", "tit", "tits",
-              "muji", "mugi", "randi", "puti", "lado", "gand"]
+# # Names containing these are refused. Add or remove words as you like (lowercase).
+# BLOCK_SUBSTR = ["ssdsfal","musa","haati"]
+# BLOCK_WORD = ["ok","nok","yessia","hdfhksjf"]
 
 # --- pillar texture geometry ---
 PW = 84                    # pillar texture width
