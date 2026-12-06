@@ -88,9 +88,10 @@ MEDALS = [                 # (score needed, name, BGR colour)
     (25, "GOLD", (40, 200, 255)),
     (40, "LEGEND", (230, 200, 90)),
 ]
-# # Names containing these are refused. Add or remove words as you like (lowercase).
-# BLOCK_SUBSTR = ["ssdsfal","musa","haati"]
-# BLOCK_WORD = ["ok","nok","yessia","hdfhksjf"]
+# Names containing these are refused. Add or remove words as you like (lowercase).
+BLOCK_SUBSTR = ["fuck", "bitch", "pussy", "asshole", "whore", "nigg", "cunt", "machikne", "jerkoff"]
+BLOCK_WORD = ["shit", "shitty", "dick", "cock", "ass", "sex", "porn", "rape", "fag", "slut", "tit", "tits",
+              "muji", "mugi", "randi", "puti", "lado", "gand"]
 
 # --- pillar texture geometry ---
 PW = 84                    # pillar texture width
@@ -553,7 +554,7 @@ def load_assets():
 
 
 # ======================================================================================
-#  sound (no files needed: all effects are generated, needs `pip install pygame`)
+#  sound (no files needed: all effects are generated, needs `pip install pygame-ce`)
 # ======================================================================================
 SR = 44100
 
@@ -603,7 +604,7 @@ class Sfx:
                     pcm = np.repeat(pcm[:, None], 2, axis=1)
                 self.snd[name] = pygame.mixer.Sound(buffer=pcm.tobytes())
         except Exception as e:                                # no pygame / no audio device: game still works
-            print(f"Sound is off ({e}). Install it with: pip install pygame")
+            print(f"Sound is off ({e}). Install it with: pip install pygame-ce")
             self.snd = {}
 
     def play(self, name):

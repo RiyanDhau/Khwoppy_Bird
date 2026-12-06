@@ -1,5 +1,5 @@
-opencv-python
-numpy
-mediapipe
-pygame
-pillow
+opencv-contrib-python==5.1.0.95
+numpy==2.5.5
+mediapipe==1.2.3
+pygame-ce==2.5.8
+pillow==13.0.0
