@@ -88,6 +88,7 @@ PREV_W, PREV_H = 144, 108  # camera preview size
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "assets")
+FACE_MODEL = os.path.join(ASSETS, "face_landmarker.task")   # MediaPipe Tasks face model (see assets/README.txt)
 DATA = os.path.join(HERE, "leaderboard.json")
 WIN, BOARD_WIN = "Khwoppy Bird", "Khwoppy Bird - Leaderboard"
 
@@ -536,7 +537,7 @@ class Sfx:
                     pcm = np.repeat(pcm[:, None], 2, axis=1)
                 self.snd[name] = pygame.mixer.Sound(buffer=pcm.tobytes())
         except Exception as e:                                # no pygame / no audio device: game still works
-            print(f"Sound is off ({e}). Install it with: pip install pygame")
+            print(f"Sound is off ({e}). Install it with: pip install pygame-ce")
             self.snd = {}
 
     def play(self, name):
@@ -1144,10 +1145,24 @@ def main():
         cap = cv2.VideoCapture(CAM_INDEX)
         if cap.isOpened():
             import mediapipe as mp
+            from mediapipe.tasks import python as mp_tasks
+            from mediapipe.tasks.python import vision
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            mesh = mp.solutions.face_mesh.FaceMesh(max_num_faces=MAX_FACES, min_detection_confidence=0.5,
-                                                   min_tracking_confidence=0.5)
+            try:
+                mesh = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+                    base_options=mp_tasks.BaseOptions(model_asset_path=FACE_MODEL),
+                    running_mode=vision.RunningMode.VIDEO,
+                    num_faces=MAX_FACES,
+                    min_face_detection_confidence=0.5,
+                    min_face_presence_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                ))
+            except Exception as e:
+                print(f"Could not start face tracking ({e}).")
+                print(f"Put the model at {FACE_MODEL}. Falling back to mouse control.")
+                cap.release()
+                cap, use_mouse = None, True
         else:
             print("Could not open the camera, falling back to mouse control.")
             cap, use_mouse = None, True
@@ -1164,6 +1179,7 @@ def main():
         cv2.resizeWindow(BOARD_WIN, W, H)
 
     last = time.time()
+    last_ts = 0
     while True:
         now = time.time()
         dt = min(3.0, (now - last) * 60)
@@ -1175,12 +1191,14 @@ def main():
             ok, cam = cap.read()
             if ok:
                 cam = cv2.flip(cam, 1)                                  # mirror, like a selfie
-                res = mesh.process(cv2.cvtColor(cam, cv2.COLOR_BGR2RGB))
+                last_ts = max(last_ts + 1, int(time.monotonic() * 1000))   # VIDEO mode needs increasing timestamps
+                res = mesh.detect_for_video(
+                    mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(cam, cv2.COLOR_BGR2RGB)), last_ts)
                 ch, cw = cam.shape[:2]
                 g.preview = cv2.resize(cam, (PREV_W, PREV_H))
                 faces = []
-                for marks in res.multi_face_landmarks or []:
-                    lm = marks.landmark
+                for marks in res.face_landmarks or []:
+                    lm = marks
                     eye_l, eye_r = lm[EYE_OUTER_L], lm[EYE_OUTER_R]
                     fs = math.hypot((eye_l.x - eye_r.x) * cw, (eye_l.y - eye_r.y) * ch) / ch
                     faces.append((lm[NOSE_TIP].x, lm[NOSE_TIP].y, fs))
@@ -1206,6 +1224,8 @@ def main():
             cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN if g.full else cv2.WINDOW_NORMAL)
             is_full = g.full
 
+    if mesh is not None:
+        mesh.close()
     if cap is not None:
         cap.release()
     cv2.destroyAllWindows()
