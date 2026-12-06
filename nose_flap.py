@@ -106,9 +106,12 @@ WIN, BOARD_WIN = "Khwoppy Bird", "Khwoppy Bird - Leaderboard"
 
 # colours (BGR)
 CREAM, INK = (227, 246, 253), (14, 20, 32)
-WOOD_L, WOOD, WOOD_D = (62, 108, 158), (42, 76, 118), (24, 42, 70)
 BRASS, BRASS_L, BRASS_D = (70, 150, 190), (110, 190, 225), (40, 90, 125)
-TERRA, TERRA_L, TERRA_D = (55, 92, 196), (84, 128, 228), (34, 58, 130)
+BRICK, BRICK_D, MORTAR = (50, 68, 146), (38, 48, 100), (52, 62, 78)
+SAL_L, SAL, SAL_D = (58, 72, 88), (34, 44, 56), (18, 22, 29)
+TILE_L, TILE, TILE_D = (74, 92, 124), (50, 62, 90), (26, 32, 46)
+STONE_L, STONE, STONE_D = (176, 184, 188), (140, 150, 156), (86, 96, 104)
+VOID = (10, 12, 15)
 
 
 # ======================================================================================
@@ -170,12 +173,6 @@ def grad(length, thickness, stops, vertical):
     line = np.stack([np.interp(t, pos, cols[:, c]) for c in range(3)], axis=1)
     block = np.tile(line[:, None, :], (1, thickness, 1)) if vertical else np.tile(line[None, :, :], (thickness, 1, 1))
     return block.astype(np.uint8)
-
-
-def put_block(tex, y, x, block):
-    h, w = block.shape[:2]
-    tex[y:y + h, x:x + w, :3] = block
-    tex[y:y + h, x:x + w, 3] = 255
 
 
 def _font_path(kind):
@@ -345,130 +342,131 @@ def draw_medal(img, cx, cy, r, tier, ribbon=True):
 # ======================================================================================
 #  Newari-style carved pillar (drawn once)
 # ======================================================================================
-def _diamond(t, cx, cy, r, color):
-    pts = np.array([[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]], np.int32)
-    cv2.fillPoly(t, [pts], color + (255,), cv2.LINE_AA)
+def _shade(t, x0, x1, y0, y1, k):
+    t[y0:y1, x0:x1, :3] = np.clip(t[y0:y1, x0:x1, :3].astype(np.float32) * k, 0, 255).astype(np.uint8)
 
 
-def _niche(t, cx, y0, y1, w):
-    """A small arched niche with a brass figure inside."""
-    hw = w // 2
-    top = y0 + hw
-    cv2.rectangle(t, (cx - hw, top), (cx + hw, y1), (18, 26, 42, 255), -1)
-    cv2.ellipse(t, (cx, top), (hw, hw), 0, 180, 360, (18, 26, 42, 255), -1, cv2.LINE_AA)
-    cv2.line(t, (cx - hw, top), (cx - hw, y1), BRASS + (255,), 1)
-    cv2.line(t, (cx + hw, top), (cx + hw, y1), BRASS + (255,), 1)
-    cv2.ellipse(t, (cx, top), (hw, hw), 0, 180, 360, BRASS + (255,), 1, cv2.LINE_AA)
-    cv2.line(t, (cx - hw, y1), (cx + hw, y1), BRASS + (255,), 1)
-    cv2.circle(t, (cx, top + 1), max(2, w // 5), BRASS_L + (255,), -1, cv2.LINE_AA)           # head
-    body = np.array([[cx, top + 4], [cx + w // 3, y1 - 2], [cx - w // 3, y1 - 2]], np.int32)   # body
-    cv2.fillPoly(t, [body], BRASS + (255,), cv2.LINE_AA)
+def _fill(t, x0, x1, y0, y1, color):
+    t[y0:y1, x0:x1, :3] = color
+    t[y0:y1, x0:x1, 3] = 255
+
+
+def _side_light(width, lit=1.06, shade=0.8):
+    return np.linspace(lit, shade, width, dtype=np.float32)[None, :, None]
+
+
+def _grain(t, rng, sigma):
+    a = t[:, :, 3] > 0
+    noise = rng.normal(0, sigma, t.shape[:2])
+    t[:, :, :3] = np.where(a[..., None], np.clip(t[:, :, :3] + noise[..., None], 0, 255), t[:, :, :3]).astype(np.uint8)
+
+
+def _bricks(t, rng, x0, x1, y0, y1, course=5, length=15):
+    _fill(t, x0, x1, y0, y1, MORTAR)
+    for row, y in enumerate(range(y0, y1, course)):
+        offset = 0 if row % 2 == 0 else -length // 2
+        for bx in range(x0 + offset, x1, length):
+            l, r = max(x0, bx + 1), min(x1, bx + length)
+            if r - l < 2:
+                continue
+            base = BRICK_D if rng.rand() < 0.06 else BRICK
+            tone = rng.uniform(0.93, 1.07)
+            col = tuple(int(min(255, c * tone + rng.randint(-3, 4))) for c in base)
+            _fill(t, l, r, y + 1, min(y1, y + course), col)
+            _shade(t, l, r, y + 1, min(y1, y + 2), 1.08)
+    t[y0:y1, x0:x1, :3] = np.clip(t[y0:y1, x0:x1, :3] * _side_light(x1 - x0), 0, 255).astype(np.uint8)
+
+
+def _timber_band(t, x0, x1, y0, h):
+    _fill(t, x0, x1, y0, y0 + h, SAL)
+    _fill(t, x0, x1, y0, y0 + 1, SAL_L)
+    _fill(t, x0, x1, y0 + h - 1, y0 + h, SAL_D)
+    for x in range(x0 + 3, x1 - 2, 5):
+        _fill(t, x, x + 2, y0 + 3, y0 + h - 3, SAL_D)
+        _fill(t, x, x + 2, y0 + 3, y0 + 4, SAL_L)
+    t[y0:y0 + h, x0:x1, :3] = np.clip(t[y0:y0 + h, x0:x1, :3] * _side_light(x1 - x0, 1.1, 0.85), 0, 255).astype(np.uint8)
+
+
+def _window(t, cx, y0, y1, w):
+    x0, x1 = cx - w // 2, cx + w // 2
+    _fill(t, x0 - 9, x1 + 9, y0, y0 + 4, SAL)
+    _fill(t, x0 - 9, x1 + 9, y0, y0 + 1, SAL_L)
+    _fill(t, x0 - 9, x0 - 6, y0 + 4, y0 + 5, SAL_D)
+    _fill(t, x1 + 6, x1 + 9, y0 + 4, y0 + 5, SAL_D)
+    _fill(t, x0 - 9, x1 + 9, y1 - 4, y1, SAL)
+    _fill(t, x0 - 9, x1 + 9, y1 - 1, y1, SAL_D)
+    _fill(t, x0 - 3, x1 + 3, y0 + 4, y1 - 4, SAL)
+    _fill(t, x0 - 3, x0 - 2, y0 + 4, y1 - 4, SAL_L)
+    _fill(t, x0, x1, y0 + 6, y1 - 6, VOID)
+    inner = t[y0 + 6:y1 - 6, x0:x1]
+    hh, ww = inner.shape[:2]
+    yy, xx = np.mgrid[0:hh, 0:ww]
+    bars = ((xx + yy) % 5 < 2) | ((xx - yy) % 5 < 2)
+    inner[bars, :3] = SAL
+    inner[bars & ((xx + yy) % 5 == 0), :3] = SAL_L
+
+
+def _roof(t, rng):
+    eave = 20
+    roof = np.array([[PX0, 0], [PX1, 0], [PW - 1, eave], [0, eave]], np.int32)
+    cv2.fillPoly(t, [roof], TILE + (255,))
+    for y in range(1, eave, 4):
+        xl = int(PX0 - PX0 * (y + 3) / eave)
+        xr = int(PX1 + (PW - 1 - PX1) * (y + 3) / eave)
+        shift = (y // 4) % 2 * 2
+        for x in range(xl + shift, xr, 5):
+            r = min(xr + 1, x + 5)
+            _shade(t, x, r, y, y + 3, rng.uniform(0.88, 1.1))
+            _fill(t, x, r, y + 3, y + 4, TILE_D)
+            _fill(t, x + 1, min(r, x + 4), y + 3, y + 4, TILE)
+            _fill(t, x, x + 1, y, y + 4, TILE_D)
+    _fill(t, PX0, PX1, 0, 1, TILE_L)
+    _fill(t, 0, PW, eave, eave + 3, SAL_D)
+    _fill(t, 0, PW, eave, eave + 1, SAL)
 
 
 def make_pillar():
-    """RGBA pillar, H tall. The carved capital (tiled roof, niches, lotus collar) is at the TOP, facing the gap.
-    The column is drawn as seen from a corner: a lit front face and a darker side face."""
     t = np.zeros((H, PW, 4), np.uint8)
-    rng = np.random.RandomState(7)
-    XS = 46                                                   # corner line between front and side faces
-
-    def block(y0, y1, xl, xr):                                # shaded wooden block
-        put_block(t, y0, xl, grad(XS - xl, y1 - y0, [(0, WOOD), (.5, WOOD_L), (1, WOOD)], vertical=False))
-        put_block(t, y0, XS, grad(xr - XS, y1 - y0, [(0, WOOD_D), (1, (14, 26, 46))], vertical=False))
-        cv2.line(t, (XS, y0), (XS, y1 - 1), INK + (255,), 1)
-
-    # --- shaft ---
-    y_shaft = 114
-    block(y_shaft, H, 14, 70)
-    for _ in range(14):                                       # wood grain
-        x = int(rng.randint(15, 69))
-        if x != XS:
-            t[y_shaft:H, x, :3] = (t[y_shaft:H, x, :3] * 0.8).astype(np.uint8)
-    cv2.line(t, (14, y_shaft), (14, H - 1), INK + (255,), 1)
-    cv2.line(t, (69, y_shaft), (69, H - 1), INK + (255,), 1)
-
-    def beads(y, h):
-        put_block(t, y, 12, grad(h, 60, [(0, BRASS_L), (.5, BRASS), (1, BRASS_D)], vertical=True))
-        for cx in list(range(17, 46, 7)) + list(range(50, 69, 5)):
-            cv2.circle(t, (cx, y + h // 2), max(2, h // 2 - 1), BRASS_L + (255,), -1, cv2.LINE_AA)
-        cv2.line(t, (12, y), (71, y), INK + (255,), 1)
-        cv2.line(t, (12, y + h - 1), (71, y + h - 1), INK + (255,), 1)
-
-    def niches(y, h):
-        for cx, w in ((22, 11), (37, 11), (60, 9)):
-            _niche(t, cx, y + 3, y + h - 3, w)
-
-    def petals(y, h):
-        for cx in range(17, 70, 8):
-            col = TERRA if cx < XS else TERRA_D
-            cv2.ellipse(t, (cx, y + h // 2), (4, h // 2 - 1), 0, 0, 360, col + (255,), -1, cv2.LINE_AA)
-            cv2.ellipse(t, (cx, y + h // 2), (4, h // 2 - 1), 0, 0, 360, BRASS_D + (255,), 1, cv2.LINE_AA)
-
-    def lattice(y, h):
-        t[y:y + h, 16:68, :3] = (t[y:y + h, 16:68, :3] * 0.55).astype(np.uint8)
-        cv2.rectangle(t, (16, y), (67, y + h - 1), BRASS + (255,), 1)
-        for row, cy in enumerate(range(y + 6, y + h - 3, 8)):
-            for cx in range(21 + (4 if row % 2 else 0), 45, 8):
-                _diamond(t, cx, cy, 3, BRASS)
-            for cx in range(50 + (3 if row % 2 else 0), 66, 6):
-                _diamond(t, cx, cy, 2, BRASS_D)
-
-    painters = {"beads": beads, "niches": niches, "petals": petals, "lattice": lattice}
-    seq = [("beads", 9), ("niches", 40), ("beads", 9), ("petals", 18), ("beads", 9), ("lattice", 34)]
-    y, i = y_shaft, 0
-    while y < H - 20:
-        kind, h = seq[i % len(seq)]
-        painters[kind](y, h)
-        y += h
-        i += 1
-
-    # --- lotus collar (where the capital meets the shaft) ---
-    put_block(t, 94, 4, grad(4, 76, [(0, BRASS_L), (1, BRASS_D)], vertical=True))
-    for cx in range(8, 80, 8):
-        col = TERRA if cx < XS else TERRA_D
-        cv2.ellipse(t, (cx, 106), (4, 9), 0, 0, 360, col + (255,), -1, cv2.LINE_AA)
-        cv2.ellipse(t, (cx, 106), (4, 9), 0, 0, 360, BRASS_D + (255,), 1, cv2.LINE_AA)
-
-    # --- niche block ---
-    block(38, 94, 8, 76)
-    for cx, w in ((20, 11), (36, 11), (61, 9)):
-        _niche(t, cx, 44, 88, w)
-    cv2.rectangle(t, (8, 38), (75, 93), INK + (255,), 1)
-
-    # --- frieze with little brass dentils ---
-    block(24, 38, 8, 76)
-    for x in range(12, 74, 6):
-        t[28:31, x:x + 2, :3] = BRASS
-    cv2.rectangle(t, (8, 24), (75, 37), INK + (255,), 1)
-
-    # --- tiled roof (flat on top, so what you see is what you hit) ---
-    roof = np.array([[PX0, 0], [PX1, 0], [PW - 1, 22], [0, 22]], np.int32)
-    cv2.fillPoly(t, [roof], TERRA + (255,), cv2.LINE_AA)
-    for ry in (4, 10, 16):                                    # rows of curved tiles
-        xl = int(PX0 - PX0 * ry / 22) + 4
-        xr = int(PX1 + (PW - 1 - PX1) * ry / 22) - 4
-        for cx in range(xl, xr, 8):
-            cv2.ellipse(t, (cx, ry), (4, 3), 0, 0, 180, TERRA_D + (255,), 1, cv2.LINE_AA)
-    t[0:2, PX0:PX1, :3] = TERRA_L
-    cv2.polylines(t, [roof], True, INK + (255,), 1, cv2.LINE_AA)
-    put_block(t, 20, 0, grad(PW, 3, [(0, BRASS_D), (.5, BRASS_L), (1, BRASS_D)], vertical=False))
-    t[23:25, 6:PW - 6, :3] = INK                              # shadow under the eave
-    t[23:25, 6:PW - 6, 3] = 255
+    rng = np.random.RandomState(11)
+    sx0, sx1 = 12, 72
+    _bricks(t, rng, sx0, sx1, 92, H)
+    for y in range(240, H - 30, 168):
+        _timber_band(t, sx0 - 2, sx1 + 2, y, 9)
+    _timber_band(t, 7, 77, 82, 10)
+    _bricks(t, rng, 9, 75, 32, 82)
+    _window(t, PW // 2, 35, 80, 26)
+    _fill(t, 6, 78, 23, 32, SAL_D)
+    for x in range(7, 77, 5):
+        _fill(t, x, x + 3, 24, 30, SAL)
+        _fill(t, x, x + 3, 24, 25, SAL_L)
+    _shade(t, 6, 78, 30, 32, 0.6)
+    _roof(t, rng)
+    for x in (sx0, sx1 - 1):
+        _shade(t, x, x + 1, 92, H, 0.4)
+    for x in (9, 74):
+        _shade(t, x, x + 1, 32, 82, 0.4)
+    _grain(t, rng, 3.5)
     return t
 
 
 def make_plinth():
-    """Sandstone base with a row of lotus petals, sits where a pillar meets the screen edge."""
     pw = PW + 16
     t = np.zeros((46, pw, 4), np.uint8)
-    n = 7
-    for i in range(n):
-        c = (int(8 + i * (pw - 16) / (n - 1)), 28)
-        cv2.ellipse(t, c, (7, 10), 0, 0, 360, (162, 177, 185, 255), -1, cv2.LINE_AA)
-        cv2.ellipse(t, c, (7, 10), 0, 0, 360, (77, 87, 94, 255), 1, cv2.LINE_AA)
-    t[30:46] = (122, 135, 143, 255)
-    t[30:34] = (145, 159, 167, 255)
-    t[42:46] = (93, 104, 111, 255)
+    rng = np.random.RandomState(5)
+    for (y0, y1, x0, x1, block) in ((14, 20, 7, pw - 7, 0), (20, 32, 3, pw - 3, 26), (32, 46, 0, pw, 34)):
+        _fill(t, x0, x1, y0, y1, STONE)
+        if block:
+            start = x0 + (block // 2 if y0 % 2 else 0) - block
+            for bx in range(start, x1, block):
+                l, r = max(x0, bx + 1), min(x1, bx + block)
+                if r > l:
+                    _shade(t, l, r, y0, y1, rng.uniform(0.9, 1.08))
+                if x0 < bx < x1:
+                    _fill(t, bx, bx + 1, y0, y1, STONE_D)
+        _fill(t, x0, x1, y0, y0 + 1, STONE_L)
+        _fill(t, x0, x1, y1 - 1, y1, STONE_D)
+        t[y0:y1, x0:x1, :3] = np.clip(t[y0:y1, x0:x1, :3] * _side_light(x1 - x0, 1.05, 0.85), 0, 255).astype(np.uint8)
+    _grain(t, rng, 6)
     return t
 
 
