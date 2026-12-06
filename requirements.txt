@@ -1,5 +1,5 @@
 opencv-python
 numpy
-mediapipe<0.10.30
+mediapipe
 pygame
 pillow
