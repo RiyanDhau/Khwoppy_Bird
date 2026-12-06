@@ -46,9 +46,10 @@ CAM_INDEX = 0              # try 1 if the wrong camera opens
 # --- difficulty ---
 SPEED0 = 3.1                       # pillar speed at the start
 SPEED_RAMP_SCORE = 12              # up to this score speed rises a little with every point...
-SPEED_AT_RAMP = 5.2                # ...reaching this speed
+SPEED_AT_RAMP = 5.8                # ...reaching this speed
+SPEED_PER_POINT = 0.06
 SPEED_ACCEL = 0.0024               # after that it keeps speeding up smoothly every frame (like Chrome's dino game)
-SPEED_MAX = 9.0                    # top speed
+SPEED_MAX = 10.5                   # top speed
 GAP0, GAP_MIN = 190, 132           # up-down opening between pillars: start / smallest
 RAMP_SCORE = 24                    # the opening shrinks until this score
 SPACING0 = 230                     # side-to-side distance between pillars at the start
@@ -842,6 +843,8 @@ class Game:
 
     def scored(self):
         self.score += 1
+        if self.score > SPEED_RAMP_SCORE:
+            self.speed = min(SPEED_MAX, self.speed + SPEED_PER_POINT)
         sc = self.score
         if sc % 5 == 0:
             tier = next((i for i, m in enumerate(MEDALS) if m[0] == sc), None)
