@@ -44,25 +44,27 @@ ROUND_CROP = False         # True = crop the character image to a circle (good f
 CAM_INDEX = 0              # try 1 if the wrong camera opens
 
 # --- difficulty ---
-SPEED0 = 3.1                       # pillar speed at the start
-SPEED_RAMP_SCORE = 12              # up to this score speed rises a little with every point...
-SPEED_AT_RAMP = 5.8                # ...reaching this speed
-SPEED_PER_POINT = 0.06
-SPEED_ACCEL = 0.0024               # after that it keeps speeding up smoothly every frame (like Chrome's dino game)
-SPEED_MAX = 10.5                   # top speed
-GAP0, GAP_MIN = 190, 132           # up-down opening between pillars: start / smallest
-RAMP_SCORE = 24                    # the opening shrinks until this score
-SPACING0 = 230                     # side-to-side distance between pillars at the start
-SPACE_PER_SPEED = 32               # extra pixels of spacing per +1 speed (keeps reaction time fair)
-WARM_PILLARS, WARM_GAP_BONUS = 2, 30   # the first few pillars have a wider opening
+SPEED0 = 3.4                       # pillar speed at the start
+SPEED_RAMP_SCORE = 16              # first 16 points ramp the speed up gently...
+SPEED_AT_RAMP = 5.8                # ...to this speed
+SPEED_PER_POINT = 0.075            # then every point adds this much speed
+SPEED_MAX = 12.0                   # top speed
+GAP0, GAP_MIN = 188, 104           # up-down opening between pillars: start / end of the main ramp
+GAP_FLOOR = 92                     # openings keep shrinking slowly after RAMP_SCORE, never below this
+GAP_LATE_SHRINK = 1.0              # pixels removed from the opening per point after RAMP_SCORE
+RAMP_SCORE = 14                    # the opening and terrain finish their main ramp by this score
+SPACING0 = 205                     # side-to-side distance between pillars at the start
+SPACE_PER_SPEED = 20               # extra pixels of spacing per +1 speed
+MIN_SPACING = 165                  # never place two pillars closer than this
+WARM_PILLARS, WARM_GAP_BONUS = 2, 24   # the first few pillars have a wider opening
 
-# --- terrain (Perlin noise height map for the pillar openings) ---
-TERRAIN_SCALE = 0.17               # noise units between pillars (smaller = longer, smoother hills)
-TERRAIN_OCTAVES = 3                # layers of noise; more = more small bumps on top of the hills
-TERRAIN_GAIN = 0.5                 # how much each extra octave contributes
-TERRAIN_AMP0 = 0.65                # fraction of the vertical range used at the start
+# --- terrain (Perlin noise + randomized course shapes) ---
+TERRAIN_SCALE_MIN, TERRAIN_SCALE_MAX = 0.12, 0.28   # how quickly the hills change within a run
+TERRAIN_OCTAVES = 4                # layers of noise; more = more small bumps on top of the hills
+TERRAIN_GAIN = 0.55                # how much each extra octave contributes
+TERRAIN_AMP0 = 0.78                # fraction of the vertical range used at the start
 TERRAIN_AMP_MAX = 1.0              # ...and once the difficulty ramp is complete
-TERRAIN_CONTRAST = 2.8             # pushes the noise toward the top/bottom of the range
+TERRAIN_CONTRAST = 3.2             # pushes the noise toward the top/bottom of the range
 
 # --- camera / controls ---
 CAM_ZOOM = 1.45            # zoom the video a little so head movement fills more of the screen
@@ -255,11 +257,13 @@ class PerlinNoise:
     jumping between unrelated random heights.
     """
 
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, octaves=TERRAIN_OCTAVES, gain=TERRAIN_GAIN):
         rng = random.Random(seed)
         p = list(range(256))
         rng.shuffle(p)
         self.perm = p + p
+        self.octaves = max(1, int(octaves))
+        self.gain = gain
 
     @staticmethod
     def _fade(t):
@@ -281,10 +285,10 @@ class PerlinNoise:
         norm = 0.0
         amp = 1.0
         freq = 1.0
-        for i in range(TERRAIN_OCTAVES):
+        for i in range(self.octaves):
             total += self.noise(x * freq + i * 13.37) * amp
             norm += amp
-            amp *= TERRAIN_GAIN
+            amp *= self.gain
             freq *= 2.0
         return total / norm
 
@@ -292,9 +296,13 @@ class PerlinNoise:
 def level(score):
     """Difficulty curve: the opening shrinks and the terrain gets rougher."""
     t = min(score, RAMP_SCORE) / RAMP_SCORE
+    late = max(0, score - RAMP_SCORE)
+    gap = max(GAP_FLOOR, GAP0 - (GAP0 - GAP_MIN) * t - GAP_LATE_SHRINK * late)
     return {
-        "gap": GAP0 - (GAP0 - GAP_MIN) * t,
+        "gap": gap,
         "terrain": TERRAIN_AMP0 + (TERRAIN_AMP_MAX - TERRAIN_AMP0) * t,
+        "t": t,
+        "chaos": 0.35 + 0.65 * t,
     }
 
 
@@ -778,8 +786,16 @@ class Game:
         self.tilt, self.pipes, self.score, self.spawned = 0.0, [], 0, 0
         self.speed = SPEED0
         self.popups = []
-        self.terrain = PerlinNoise(random.randrange(1 << 30))   # a fresh course for every run
-        self.terrain_x = random.uniform(0.0, 256.0)
+        self.rng = random.Random()                             # fresh course every run
+        self.terrain = PerlinNoise(self.rng.randrange(1 << 30),
+                                   self.rng.randint(3, 5), self.rng.uniform(0.45, 0.65))
+        self.terrain_x = self.rng.uniform(0.0, 256.0)
+        self.terrain_scale = self.rng.uniform(TERRAIN_SCALE_MIN, TERRAIN_SCALE_MAX)
+        self.pattern, self.pattern_left = "smooth", 0
+        self.zig_dir = self.rng.choice((-1, 1))
+        self.stair_dir = self.rng.choice((-1, 1))
+        self.last_center = (self.play_lo + self.play_hi) / 2
+        self.next_spacing = self.rng.uniform(SPACING0 * 1.15, SPACING0 * 1.30)
 
     def background(self, dimmed=False):
         """Live camera frame when available, otherwise the painted backdrop."""
@@ -801,6 +817,7 @@ class Game:
 
     def start_count(self):
         self.reset_run()
+        self.last_center = (self.play_lo + self.play_hi) / 2
         self.timer, self.last_n, self.state = 0.0, None, "count"
 
     def go_menu(self, now):
@@ -814,9 +831,40 @@ class Game:
     def popup(self, msg, tier=None, color=CREAM):
         self.popups.append({"t": msg, "age": 0.0, "life": 80.0, "tier": tier, "col": color})
 
+    def _pick_pattern(self, lv):
+        """Choose the next stretch of course shape, never repeating the previous one."""
+        pool = ["smooth", "zigzag", "stair", "random"]
+        weights = [max(1.0, 4.0 - 3.0 * lv["t"]), 1.0 + lv["t"],
+                   1.0 + lv["t"], 1.0 + 1.5 * lv["t"]]
+        if self.score >= 5:
+            pool.append("pinch")
+            weights.append(0.7 + 1.3 * lv["t"])
+        choices = [(p, w) for p, w in zip(pool, weights) if p != self.pattern]
+        if not choices:
+            choices = list(zip(pool, weights))
+        r = self.rng.uniform(0.0, sum(w for _, w in choices))
+        for p, w in choices:
+            r -= w
+            if r <= 0:
+                return p
+        return choices[-1][0]
+
+    def _next_spacing(self, lv):
+        """Distance to the next pillar: tighter at higher scores, with random variation."""
+        base = spacing_for(self.speed) * (1.0 - 0.20 * lv["t"])
+        spacing = self.rng.uniform(base * 0.84, base * 1.12)
+        if self.score >= 6 and self.spawned >= WARM_PILLARS and self.rng.random() < 0.18:
+            spacing *= 0.78                                    # occasional close pair
+        return max(MIN_SPACING, spacing)
+
     def new_pipe(self):
         lv = level(self.score)
         gap = lv["gap"] + (WARM_GAP_BONUS if self.spawned < WARM_PILLARS else 0)
+        if self.spawned >= WARM_PILLARS:
+            gap *= self.rng.uniform(0.94, 1.06)                # no two openings are exactly alike
+            if self.rng.random() < 0.08 + 0.17 * lv["t"]:
+                gap *= 0.90                                    # random squeeze
+        gap = max(GAP_FLOOR, min(GAP0 + WARM_GAP_BONUS, gap))
 
         # Allow gap centres a little beyond the measured nose range: the player
         # only needs to reach the near edge of the opening, not its centre.
@@ -828,22 +876,51 @@ class Game:
         if lo >= hi:
             lo = hi = max(gap / 2 + 10, min(H - gap / 2 - 10, (self.play_lo + self.play_hi) / 2))
 
-        # Perlin height map: smooth rolling hills instead of random jumps.
-        n = math.tanh(self.terrain.fbm(self.terrain_x) * TERRAIN_CONTRAST)
-        gap_y = (lo + hi) / 2 + n * (hi - lo) / 2 * lv["terrain"]
-        self.terrain_x += TERRAIN_SCALE
+        # Switch to a new course shape now and then. Each pattern lasts only a
+        # short random stretch and is never chosen twice in a row, so the
+        # layout never settles into a rhythm.
+        if self.spawned < WARM_PILLARS:
+            self.pattern = "smooth"
+        elif self.pattern_left <= 0:
+            self.pattern = self._pick_pattern(lv)
+            self.pattern_left = (self.rng.randint(2, 5) if lv["t"] < .5 else self.rng.randint(1, 3))
+        self.pattern_left -= 1
 
-        prev = self.pipes[-1]["gap_y"] if self.pipes else (self.play_lo + self.play_hi) / 2
-        jump = max(140, 260 - (self.speed - SPEED0) * 35)   # fast pillars can't jump as far up/down
-        gap_y = max(prev - jump, min(prev + jump, gap_y))   # keep every opening reachable
-        gap_y = max(lo, min(hi, gap_y))
+        mid, span = (lo + hi) / 2, (hi - lo) / 2
+        if self.pattern == "zigzag":
+            target = mid + self.zig_dir * span * (0.55 + 0.35 * lv["t"])
+            self.zig_dir *= -1
+        elif self.pattern == "stair":
+            step = span * (0.30 + 0.25 * lv["t"])
+            target = self.last_center + self.stair_dir * step
+            if not lo <= target <= hi:                      # hit the edge: turn around
+                self.stair_dir *= -1
+                target = self.last_center + self.stair_dir * step
+        elif self.pattern == "random":
+            target = self.rng.uniform(lo, hi)
+        elif self.pattern == "pinch":
+            edge_y = lo if self.last_center > mid else hi
+            target = edge_y + self.rng.uniform(-0.15, 0.15) * span * lv["chaos"]
+        else:                                                # smooth rolling hills
+            n = math.tanh(self.terrain.fbm(self.terrain_x) * TERRAIN_CONTRAST)
+            target = mid + n * span * lv["terrain"]
+        self.terrain_x += self.terrain_scale
+
+        # A little jitter breaks up any obvious repetition.
+        target += self.rng.uniform(-0.10, 0.10) * span * lv["terrain"]
+
+        prev = self.last_center
+        jump = max(130, 255 - (self.speed - SPEED0) * 28)   # fast pillars can't jump as far up/down
+        target = max(prev - jump, min(prev + jump, target))  # keep every opening reachable
+        target = max(lo, min(hi, target))
+        self.last_center = target
+
         self.spawned += 1
-        return {"x": float(W), "gap_y": gap_y, "gap": gap, "passed": False}
+        self.next_spacing = self._next_spacing(lv)
+        return {"x": float(W), "gap_y": target, "gap": gap, "passed": False}
 
     def scored(self):
         self.score += 1
-        if self.score > SPEED_RAMP_SCORE:
-            self.speed = min(SPEED_MAX, self.speed + SPEED_PER_POINT)
         sc = self.score
         if sc % 5 == 0:
             tier = next((i for i, m in enumerate(MEDALS) if m[0] == sc), None)
@@ -939,9 +1016,10 @@ class Game:
             self.tilt = max(-0.5, min(0.7, (self.bird_y - prev) * 0.08))
             if self.score < SPEED_RAMP_SCORE:                   # first points: a little faster with every point
                 self.speed = SPEED0 + (SPEED_AT_RAMP - SPEED0) * self.score / SPEED_RAMP_SCORE
-            else:                                               # after that: keeps accelerating, like the dino game
-                self.speed = min(SPEED_MAX, max(self.speed, SPEED_AT_RAMP) + SPEED_ACCEL * dt)
-            if not self.pipes or self.pipes[-1]["x"] < W - spacing_for(self.speed):
+            else:                                               # after that: speed keeps scaling with the score
+                by_score = SPEED_AT_RAMP + (self.score - SPEED_RAMP_SCORE) * SPEED_PER_POINT
+                self.speed = min(SPEED_MAX, by_score)
+            if not self.pipes or self.pipes[-1]["x"] < W - self.next_spacing:
                 self.pipes.append(self.new_pipe())
             speed = self.speed * dt
             x_lo = min(prev_x, self.bird_x) - R * .85            # swept horizontally, so a fast nose
