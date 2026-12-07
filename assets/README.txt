@@ -5,11 +5,9 @@ Put your two images in this folder:
 
 If a file is missing, the game uses a built-in bird / mountain background.
 
-Camera control also needs the MediaPipe face model:
+Newer MediaPipe (1.x) needs its face-landmark model here:
 
-  face_landmarker.task   face_landmarker (float16) model, already included here
+  face_landmarker.task
 
-If that file is missing, it can be downloaded from:
-  https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
-
-The game then runs with mouse control (same as --mouse) if the model is still missing.
+The game downloads it automatically on the first camera run, so you normally
+do not need to add it by hand.

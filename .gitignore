@@ -12,6 +12,10 @@ leaderboard.json
 leaderboard.json.bak
 leaderboard.json.tmp
 
+# MediaPipe 1.x face model (downloaded automatically on first run)
+assets/face_landmarker.task
+assets/face_landmarker.task.part
+
 # editor / OS junk
 .vscode/
 .idea/
