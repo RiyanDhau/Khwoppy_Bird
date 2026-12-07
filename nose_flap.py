@@ -99,6 +99,7 @@ PX0, PX1 = 10, 74          # pillar hit-box x range inside the texture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "assets")
+FACE_MODEL = os.path.join(ASSETS, "face_landmarker.task")   # MediaPipe Tasks face model (see assets/README.txt)
 DATA = os.path.join(HERE, "leaderboard.json")
 FACE_MODEL = os.path.join(ASSETS, "face_landmarker.task")
 FACE_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
@@ -1345,6 +1346,7 @@ def main():
         cv2.resizeWindow(BOARD_WIN, W, H)
 
     last = time.time()
+    last_ts = 0
     while True:
         now = time.time()
         dt = min(3.0, (now - last) * 60)
@@ -1355,9 +1357,14 @@ def main():
             ok, cam = cap.read()
             if ok:
                 cam = cv2.flip(cam, 1)                                  # mirror, like a selfie
+                last_ts = max(last_ts + 1, int(time.monotonic() * 1000))   # VIDEO mode needs increasing timestamps
+                res = mesh.detect_for_video(
+                    mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(cam, cv2.COLOR_BGR2RGB)), last_ts)
                 g.camera_bg, to_game = camera_view(cam, g.cam_center)     # live video background
                 ch, cw = cam.shape[:2]
                 faces = []
+                for marks in res.face_landmarks or []:
+                    lm = marks
                 for lm in tracker.landmarks(cv2.cvtColor(cam, cv2.COLOR_BGR2RGB)):
                     eye_l, eye_r = lm[EYE_OUTER_L], lm[EYE_OUTER_R]
                     fs = math.hypot((eye_l.x - eye_r.x) * cw, (eye_l.y - eye_r.y) * ch) / ch
@@ -1383,6 +1390,8 @@ def main():
             cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN if g.full else cv2.WINDOW_NORMAL)
             is_full = g.full
 
+    if mesh is not None:
+        mesh.close()
     if tracker is not None:
         tracker.close()
     if cap is not None:
