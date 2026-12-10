@@ -11,6 +11,7 @@ __pycache__/
 leaderboard.json
 leaderboard.json.bak
 leaderboard.json.tmp
+shots/
 
 # MediaPipe 1.x face model (downloaded automatically on first run)
 assets/face_landmarker.task
