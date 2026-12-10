@@ -18,11 +18,15 @@ import math
 import os
 import random
 import re
+import secrets
+import socket
 import string
+import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 from functools import lru_cache
@@ -115,6 +119,8 @@ SHOTS_DIR = os.path.join(HERE, "shots")
 SHARE_PHOTOS = True
 SHARE_TAG = "#KhwoppyBird"
 SHARE_EVENT = ""
+SHARE_QR = True
+SHARE_PORT = 8765
 CARD_W, CARD_H = 1080, 1920
 CARD_PHOTO_W, CARD_PHOTO_H = 704, 880
 CARD_MASCOT = 190
@@ -956,12 +962,131 @@ def write_card(path, card):
     except OSError as e:
         print("Could not save share card:", e)
 
+SHARE_PAGE = string.Template("""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Khwoppy Bird photo</title>
+<style>
+body { margin: 0; background: #20160f; color: #fdf6e3; font-family: system-ui, sans-serif; text-align: center; }
+main { max-width: 480px; margin: 0 auto; padding: 16px; }
+img { display: block; width: 100%; border-radius: 8px; }
+a { display: block; margin: 16px 0; padding: 14px; border-radius: 999px; background: #e1be6e; color: #20160f;
+    font-weight: 700; text-decoration: none; }
+p { color: #d9c7a6; line-height: 1.5; }
+</style>
+</head>
+<body>
+<main>
+<img src="$img" alt="Khwoppy Bird photo">
+<a href="$img" download="$name">Save photo</a>
+<p>On iPhone, tap and hold the photo, then tap <b>Save to Photos</b>.<br>$tagline</p>
+</main>
+</body>
+</html>
+""")
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+    return None if ip.startswith("127.") else ip
+
+
+class ShareServer:
+    def __init__(self, folder, port):
+        self.folder, self.links = folder, {}
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                owner.respond(self)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = None
+        for p in range(port, port + 10):
+            try:
+                self.httpd = ThreadingHTTPServer(("0.0.0.0", p), Handler)
+                break
+            except OSError:
+                continue
+        if self.httpd is None:
+            raise OSError(f"ports {port}-{port + 9} are all in use")
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def publish(self, filename):
+        ip = lan_ip()
+        if ip is None:
+            return None
+        token = secrets.token_urlsafe(6)
+        self.links[token] = filename
+        return f"http://{ip}:{self.port}/p/{token}"
+
+    def respond(self, req):
+        m = re.fullmatch(r"/p/([A-Za-z0-9_-]+)(\.jpg)?", req.path.split("?")[0])
+        name = self.links.get(m.group(1)) if m else None
+        body, kind = None, "text/html; charset=utf-8"
+        if name and m.group(2):
+            try:
+                with open(os.path.join(self.folder, name), "rb") as fh:
+                    body, kind = fh.read(), "image/jpeg"
+            except OSError:
+                body = None
+        elif name:
+            tagline = f"Post it to your story with {SHARE_TAG}!" if SHARE_TAG else "Post it to your story!"
+            body = SHARE_PAGE.substitute(img=f"/p/{m.group(1)}.jpg", name=name, tagline=tagline).encode()
+        if body is None:
+            req.send_error(404)
+            return
+        req.send_response(200)
+        req.send_header("Content-Type", kind)
+        req.send_header("Content-Length", str(len(body)))
+        req.send_header("Cache-Control", "no-store")
+        req.end_headers()
+        req.wfile.write(body)
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def qr_image(url, target):
+    m = cv2.QRCodeEncoder.create().encode(url)
+    side = m.shape[0] * max(1, target // m.shape[0])
+    return cv2.cvtColor(cv2.resize(m, (side, side), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+
+
+def open_file(path):
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(path)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        print("Could not open the photo:", e)
+        return False
+    return True
+
 # ======================================================================================
 #  the game itself (all the state + rules)
 # ======================================================================================
 class Game:
-    def __init__(self, A, lb, sfx, use_mouse):
+    def __init__(self, A, lb, sfx, use_mouse, share=None):
         self.A, self.lb, self.sfx, self.use_mouse = A, lb, sfx, use_mouse
+        self.share = share
         self.state, self.mode = "menu", "practice"
         self.now = self.menu_t0 = time.time()
         self.samples, self.sizes, self.move_samples = [], [], []
@@ -980,7 +1105,8 @@ class Game:
         self.name_t, self.hl, self.board_next = 0, None, False
         self.full = self.quit = False
         self.photos = SHARE_PHOTOS
-        self.death = None
+        self.death = self.card_view = None
+        self.after_share = "over"
         self.shot_no = next_shot_number(SHOTS_DIR)
         self.reset_run()
 
@@ -990,7 +1116,7 @@ class Game:
         self.tilt, self.pipes, self.score, self.spawned = 0.0, [], 0, 0
         self.speed = SPEED0
         self.popups = []
-        self.run_t, self.last_shot = 0.0, None
+        self.run_t = 0.0
         self.rng = random.Random()                             # fresh course every run
         self.terrain = PerlinNoise(self.rng.randrange(1 << 30),
                                    self.rng.randint(3, 5), self.rng.uniform(0.45, 0.65))
@@ -1026,7 +1152,7 @@ class Game:
         self.timer, self.last_n, self.state = 0.0, None, "count"
 
     def go_menu(self, now):
-        self.save_card(now)
+        self.save_card(now, show=False)
         self.state, self.menu_t0 = "menu", now
         self.lock = None
         self.reset_run()
@@ -1158,15 +1284,22 @@ class Game:
         self.death = {"frame": frame, "x": self.bird_x, "y": self.bird_y, "score": self.score,
                       "flew": self.run_t, "when": datetime.now()}
 
-    def save_card(self, now, name=None):
+    def save_card(self, now, name=None, show=True):
         death, self.death = self.death, None
         if death is None:
             return
         no, self.shot_no = self.shot_no, self.shot_no + 1
-        path = os.path.join(SHOTS_DIR, card_filename(no, death["when"], death["score"], name))
-        threading.Thread(target=write_card, args=(path, make_card(self.A, death, name))).start()
-        self.last_shot = no
-        self.say(f"Photo #{no:04d} saved", now, 5)
+        filename = card_filename(no, death["when"], death["score"], name)
+        path = os.path.join(SHOTS_DIR, filename)
+        card = make_card(self.A, death, name)
+        threading.Thread(target=write_card, args=(path, card)).start()
+        if not show:
+            self.say(f"Photo #{no:04d} saved", now, 5)
+            return
+        url = self.share.publish(filename) if self.share else None
+        self.card_view = {"no": no, "path": path, "url": url, "card": card, "previews": {},
+                          "qr": qr_image(url, 200) if url else None}
+        self.after_share, self.state = self.state, "share"
 
     # ---- per-frame update ----
     def _track(self, dt, face):
@@ -1335,8 +1468,18 @@ class Game:
                 self.go_menu(now)
         elif ch == "R" and st in ("menu", "board"):
             self.prev_state, self.state = st, "confirm"
-        elif ch in "mM" and st in ("over", "board", "next", "calib", "calib_move", "count"):
+        elif ch in "mM" and st in ("over", "board", "next", "calib", "calib_move", "count", "share"):
             self.go_menu(now)
+        elif st == "share":
+            if ch == " ":
+                if self.after_share == "over":
+                    self.start_count()
+                else:
+                    self.state = self.after_share
+            elif ch in "oO" and not open_file(self.card_view["path"]):
+                self.say("Could not open the photo", now)
+            elif ch in "cC" and self.after_share == "over":
+                self.begin_player()
         elif st == "menu":
             if ch in "12":
                 self.mode = "practice" if ch == "1" else "comp"
@@ -1399,6 +1542,8 @@ class Game:
             return f
         if st == "name":
             return self.draw_name(now)
+        if st == "share":
+            return self.draw_share(now)
         if st == "confirm":
             f = self.background(dimmed=True)
             text(f, "Reset leaderboard?", (W // 2, 260), 1.0, 2)
@@ -1496,8 +1641,48 @@ class Game:
         text(f, "SPACE  play again", (W // 2, 480), 0.7, 1)
         text(f, "C  re-center", (W // 2, 515), 0.7, 1)
         text(f, "M  menu", (W // 2, 550), 0.7, 1)
-        if self.last_shot is not None:
-            text(f, f"Your photo: #{self.last_shot:04d}", (W // 2, 600), 0.7, 1, BRASS_L)
+
+    def draw_share(self, now):
+        f = self.background(dimmed=True)
+        v = self.card_view
+        qr = v["qr"]
+        col_w = qr.shape[1] if qr is not None else 200
+        gap, top, bottom = 24, 70, H - 130
+        card_h = int(min(bottom - top, (W - col_w - gap - 40) * 16 / 9))
+        card_w = card_h * 9 // 16
+        x0 = (W - card_w - gap - col_w) // 2
+        size = (card_w, card_h)
+        if size not in v["previews"]:
+            v["previews"][size] = cv2.resize(v["card"], size, interpolation=cv2.INTER_AREA)
+        f[top:top + card_h, x0:x0 + card_w] = v["previews"][size]
+        cv2.rectangle(f, (x0 - 2, top - 2), (x0 + card_w + 1, top + card_h + 1), BRASS, 2)
+
+        qx = x0 + card_w + gap
+        cx = qx + col_w // 2
+        y = top + card_h // 2 - 150
+        if qr is not None:
+            f[y:y + qr.shape[0], qx:qx + qr.shape[1]] = qr
+            y += qr.shape[0] + 28
+            text(f, "Scan to save it", (cx, y), 0.6, 1, BRASS_L)
+        else:
+            text(f, "Saved on", (cx, y + 60), 0.65, 1)
+            text(f, "this laptop", (cx, y + 90), 0.65, 1)
+            y += 128
+            text(f, "Ask us for it", (cx, y), 0.6, 1, BRASS_L)
+        text(f, f"Photo #{v['no']:04d}", (cx, y + 40), 0.65, 2)
+        if self.after_share == "over":
+            text(f, f"Best {self.best}", (cx, y + 72), 0.55, 1)
+
+        if now < self.toast[1]:
+            text(f, self.toast[0], (W // 2, 38), 0.8, 2, BRASS_L)
+        else:
+            text(f, "Your photo is ready!", (W // 2, 38), 1.0, 2)
+        if v["url"]:
+            text(f, "Phone on the same Wi-Fi as this laptop? Scan the code.", (W // 2, H - 98), 0.5, 1)
+            text(f, v["url"], (W // 2, H - 72), 0.45, 1, BRASS_L)
+        cont = "SPACE  play again" if self.after_share == "over" else "SPACE  continue"
+        text(f, f"{cont}    O  open here    M  menu", (W // 2, H - 34), 0.55, 1)
+        return f
 
     def draw_name(self, now):
         f = self.background(dimmed=True)
@@ -1647,7 +1832,13 @@ def main():
             print("Could not open the camera, falling back to mouse control.")
             cap, use_mouse = None, True
 
-    g = Game(A, lb, sfx, use_mouse)
+    share = None
+    if SHARE_QR:
+        try:
+            share = ShareServer(SHOTS_DIR, SHARE_PORT)
+        except OSError as e:
+            print("Photo sharing over Wi-Fi is off:", e)
+    g = Game(A, lb, sfx, use_mouse, share)
     view = SimpleNamespace(scale=1.0, ox=0, oy=0)
     win_flags = cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL
     cv2.namedWindow(WIN, win_flags)
@@ -1703,6 +1894,8 @@ def main():
 
     if tracker is not None:
         tracker.close()
+    if share is not None:
+        share.close()
     if cap is not None:
         cap.release()
     cv2.destroyAllWindows()

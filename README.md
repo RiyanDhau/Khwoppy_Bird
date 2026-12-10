@@ -124,6 +124,7 @@ leaderboard.
 | `+` / `-` | Anywhere | Sensitivity |
 | `P` | Anywhere | Share photos on/off |
 | `Enter` / `Esc` | Name screen | Save name / skip |
+| `O` | Share screen | Open the photo on this laptop |
 | `Shift+R` | Menu or leaderboard | Reset the leaderboard (asks first) |
 | `Q` / `Esc` | Menu | Quit |
 
@@ -136,33 +137,65 @@ Start-up options:
 
 ## Share photos
 
-Every time a player crashes, the game saves a **1080 × 1920 story card** (the
+Every time a player crashes, the game makes a **1080 × 1920 story card** (the
 size Instagram, Facebook and WhatsApp stories use). The card shows the camera
 image at the moment of the crash with the pillar that got them, the time of
 death, their score and medal, and their name in Competitive mode.
 
-- **Where:** in the `shots/` folder next to `nose_flap.py`, for example
-  `shots/0042_2026-12-10_15-30-12_27pts_Anjali.jpg`.
-- **Finding a player's photo:** the game shows `Photo #0042 saved` after a crash
-  and `Your photo: #0042` on the game-over screen. The file name starts with
-  that number.
-- **Giving it to them:** send the file by AirDrop, Nearby Share, WhatsApp or
-  similar. The score and name stay clear of the bars Instagram puts at the top
-  and bottom of a story.
+Right after the crash (in Competitive mode, after they type their name), the
+game shows the card on screen next to a **QR code**:
+
+1. The player connects their phone to **the same Wi-Fi as the laptop** and
+   scans the code with the camera app.
+2. Their phone opens a page with the photo and a **Save photo** button. On
+   iPhone, they tap and hold the photo and choose *Save to Photos*.
+3. They post it to their story.
+
+On the share screen:
+
+- `SPACE` plays again (Practice) or moves on to the leaderboard or the next
+  player (Competitive).
+- `O` opens the card on the laptop in the normal photo viewer. Use the viewer's
+  Share button to AirDrop it (Mac), or send it by Nearby Share or WhatsApp
+  (Windows).
+- `M` goes back to the menu.
+
+Details:
+
+- **Backup copy:** every card is also saved in the `shots/` folder next to
+  `nose_flap.py`, for example
+  `shots/0042_2026-12-10_15-30-12_27pts_Anjali.jpg`. The share screen shows the
+  number (`Photo #0042`), so you can find the file later if scanning didn't
+  work.
+- **Wi-Fi:** the QR code only works while the game is running, and only for
+  phones on the same network. Many venue and college Wi-Fi networks block
+  devices from reaching each other. If scans don't load, bring your own
+  network: a staff phone's hotspot, a small travel router, or on Windows the
+  laptop's own hotspot (*Settings → Network & internet → Mobile hotspot*).
+  Connect the laptop and the players' phones to it. It doesn't need internet.
+- **First run:** Windows asks whether Python may use the network. Tick
+  **Private networks** and click *Allow*. macOS asks whether to accept
+  incoming connections. Click *Allow*.
+- **No Wi-Fi at all:** the share screen says *Saved on this laptop, ask us for
+  it*. Use `O`, or send the file from `shots/`.
 - **Turning photos off:** press `P`. Always ask before taking someone's photo,
   and turn it off for anyone who says no, including children whose parents say
   no.
-- **Privacy:** cards are only saved on this computer. Nothing is uploaded, and
+- **Privacy:** nothing is uploaded to the internet. Each photo gets its own
+  random link, and the page never lists other people's photos. Anyone on the
+  same Wi-Fi who has a link can open that one photo while the game is running.
   `shots/` is never committed to git. Delete the folder after the event if you
   don't need it.
 
-To change the hashtag, add your event name, or turn photos off by default, edit
-these lines near the top of `nose_flap.py`:
+To change the hashtag, add your event name, turn photos off by default, or turn
+the QR code off, edit these lines near the top of `nose_flap.py`:
 
 ```python
 SHARE_PHOTOS = True
 SHARE_TAG = "#KhwoppyBird"
 SHARE_EVENT = ""
+SHARE_QR = True
+SHARE_PORT = 8765
 ```
 
 For example, `SHARE_EVENT = "Khwopa Tech Fest 2026"` prints the event name next
@@ -208,6 +241,12 @@ app that is using the camera.
 
 **pygame errors after upgrading an old setup.** The game now uses `pygame-ce`.
 Run `pip uninstall pygame`, then `pip install -r requirements.txt` again.
+
+**Phones can't open the QR link.** Check that the phone is on the same Wi-Fi
+as the laptop, and that you clicked *Allow* when the firewall asked. On
+Windows, the network must be set to *Private*. If it still fails, the venue
+Wi-Fi is probably blocking devices from reaching each other: use your own
+hotspot or router (see [Share photos](#share-photos)).
 
 **The game feels laggy.** Close other apps that use the camera (Zoom, Teams,
 the browser), and plug the laptop into power.
