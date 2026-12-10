@@ -39,6 +39,7 @@ except ImportError:
 #  SETTINGS (everything you might want to tweak lives here)
 # ======================================================================================
 W, H = 480, 640            # game size in pixels
+BASE_W = W
 COL_W = W
 CS = 64                    # character size (longest side)
 R = 20                     # character hit radius (bigger = harder)
@@ -101,6 +102,7 @@ BLOCK_WORD = ["shit", "shitty", "dick", "cock", "ass", "sex", "porn", "rape", "f
 # --- pillar texture geometry ---
 PW = 84                    # pillar texture width
 PX0, PX1 = 10, 74          # pillar hit-box x range inside the texture
+PASS_W = PX1 - PX0 + 1.7 * R
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "assets")
@@ -1244,9 +1246,9 @@ class Game:
             else:                                               # after that: speed keeps scaling with the score
                 by_score = SPEED_AT_RAMP + (self.score - SPEED_RAMP_SCORE) * SPEED_PER_POINT
                 self.speed = min(SPEED_MAX, by_score)
-            if not self.pipes or self.pipes[-1]["x"] < W - self.next_spacing:
+            if not self.pipes or self.pipes[-1]["x"] < W - PASS_W - (self.next_spacing - PASS_W) * W / BASE_W:
                 self.pipes.append(self.new_pipe())
-            speed = self.speed * dt
+            speed = self.speed * dt * W / BASE_W
             x_lo = min(prev_x, self.bird_x) - R * .85            # swept horizontally, so a fast nose
             x_hi = max(prev_x, self.bird_x) + R * .85            # cannot tunnel through a pillar
             for p in self.pipes:
@@ -1255,7 +1257,7 @@ class Game:
                     p["passed"] = True
                     self.scored()
                 half = p["gap"] / 2
-                hit_x = p["x"] + PX0 < x_hi and p["x"] + PX1 > x_lo
+                hit_x = p["x"] + PX0 < x_hi and p["x"] + speed + PX1 > x_lo
                 if hit_x and (self.bird_y - R * .85 < p["gap_y"] - half or self.bird_y + R * .85 > p["gap_y"] + half):
                     self.fin = self.score
                     self.best = max(self.best, self.score)
