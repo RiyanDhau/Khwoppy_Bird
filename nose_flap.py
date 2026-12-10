@@ -120,6 +120,8 @@ SHARE_PHOTOS = True
 SHARE_TAG = "#KhwoppyBird"
 SHARE_EVENT = ""
 SHARE_QR = True
+STAFF_PIN = os.environ.get("KHWOPPY_PIN", "2468")
+PIN_TRIES = 3
 SHARE_PORT = 8765
 CARD_W, CARD_H = 1080, 1920
 CARD_PHOTO_W, CARD_PHOTO_H = 704, 880
@@ -694,9 +696,22 @@ class Leaderboard:
         self.save()
 
     def reset(self):
+        backup = ""
+        if self.runs:
+            folder = os.path.join(os.path.dirname(os.path.abspath(self.path)), "leaderboard_backups")
+            backup = os.path.join(folder, f"leaderboard_{datetime.now():%Y-%m-%d_%H-%M-%S}.json")
+            try:
+                os.makedirs(folder, exist_ok=True)
+                with open(backup, "w", encoding="utf-8") as fh:
+                    json.dump({"sens": self.sens, "runs": self.runs}, fh, indent=1)
+            except OSError as e:
+                print("Could not back up the leaderboard, so it was not cleared:", e)
+                return None
+            print("Old leaderboard backed up to", backup)
         self.runs = []
         self.version += 1
         self.save()
+        return backup
 
     def best(self):
         """Best run per name (case-insensitive), highest first; ties go to whoever got there first."""
@@ -1436,11 +1451,7 @@ class Game:
             self.name_key(key, now)
             return
         if st == "confirm":
-            if key in (ord("y"), ord("Y")):
-                self.lb.reset()
-                self.hl = None
-                self.say("Leaderboard cleared", now)
-            self.state = self.prev_state
+            self.pin_key(key, now)
             return
         ch = chr(key) if 0 <= key < 256 else ""
         if ch in "fF":
@@ -1468,6 +1479,7 @@ class Game:
                 self.go_menu(now)
         elif ch == "R" and st in ("menu", "board"):
             self.prev_state, self.state = st, "confirm"
+            self.pin_buf, self.pin_err, self.pin_tries = "", "", 0
         elif ch in "mM" and st in ("over", "board", "next", "calib", "calib_move", "count", "share"):
             self.go_menu(now)
         elif st == "share":
@@ -1498,6 +1510,30 @@ class Game:
                 self.go_menu(now)
         elif st == "next" and ch == " ":
             self.begin_player()
+
+    def pin_key(self, key, now):
+        if key == 27:
+            self.state = self.prev_state
+        elif key in (8, 127):
+            self.pin_buf = self.pin_buf[:-1]
+        elif key in (13, 10):
+            if self.pin_buf != STAFF_PIN:
+                self.pin_tries += 1
+                self.pin_buf, self.pin_err = "", "Wrong PIN"
+                if self.pin_tries >= PIN_TRIES:
+                    self.state = self.prev_state
+                    self.say("Wrong PIN, leaderboard kept", now, 3)
+                return
+            backup = self.lb.reset()
+            if backup is None:
+                self.say("Backup failed, leaderboard kept", now, 4)
+            else:
+                self.hl = None
+                self.say("Leaderboard cleared, backup saved" if backup else "Leaderboard cleared", now, 4)
+            self.state = self.prev_state
+        elif 32 < key < 127 and len(self.pin_buf) < 12:
+            self.pin_buf += chr(key)
+            self.pin_err = ""
 
     def name_key(self, key, now):
         self.name_t = now
@@ -1546,9 +1582,16 @@ class Game:
             return self.draw_share(now)
         if st == "confirm":
             f = self.background(dimmed=True)
-            text(f, "Reset leaderboard?", (W // 2, 260), 1.0, 2)
-            text(f, "Y  yes, delete all scores", (W // 2, 330), 0.7, 1, BRASS_L)
-            text(f, "any other key  cancel", (W // 2, 370), 0.7, 1)
+            text(f, "Reset leaderboard?", (W // 2, 220), 1.0, 2)
+            text(f, "Staff only: type the PIN, then ENTER", (W // 2, 285), 0.65, 1, BRASS_L)
+            cv2.rectangle(f, (col_x(140), 315), (col_x(COL_W - 140), 365), BRASS, 2)
+            text(f, "*" * len(self.pin_buf), (W // 2, 346), 1.0, 2)
+            if self.pin_err:
+                text(f, f"{self.pin_err}  ({PIN_TRIES - self.pin_tries} left)", (W // 2, 400), 0.65, 1, (90, 90, 240))
+            text(f, "A backup of the current board is kept", (W // 2, 450), 0.55, 1)
+            text(f, "ESC  cancel", (W // 2, 500), 0.65, 1)
+            if now < self.toast[1]:
+                text(f, self.toast[0], (W // 2, 28), 0.6, 1, BRASS_L)
             return f
 
         playing = st in ("play", "dying")

@@ -125,7 +125,7 @@ leaderboard.
 | `P` | Anywhere | Share photos on/off |
 | `Enter` / `Esc` | Name screen | Save name / skip |
 | `O` | Share screen | Open the photo on this laptop |
-| `Shift+R` | Menu or leaderboard | Reset the leaderboard (asks first) |
+| `Shift+R` | Menu or leaderboard | Reset the leaderboard (staff PIN) |
 | `Q` / `Esc` | Menu | Quit |
 
 Start-up options:
@@ -200,6 +200,23 @@ SHARE_PORT = 8765
 
 For example, `SHARE_EVENT = "Khwopa Tech Fest 2026"` prints the event name next
 to the hashtag on every card.
+
+## Resetting the leaderboard
+
+Press `Shift+R` on the menu or the leaderboard screen, type the staff PIN, and
+press `Enter`. `Esc` cancels. After three wrong tries it gives up and keeps the
+scores.
+
+- **Set your own PIN before the event.** The default is `2468`. Change
+  `STAFF_PIN` near the top of `nose_flap.py`, or set the `KHWOPPY_PIN`
+  environment variable so the PIN isn't saved in the code:
+  - Windows (PowerShell): `$env:KHWOPPY_PIN = "7391"; .venv\Scripts\python nose_flap.py`
+  - macOS / Linux: `KHWOPPY_PIN=7391 .venv/bin/python nose_flap.py`
+- **Nothing is lost.** Before clearing, the game saves the old board to
+  `leaderboard_backups/leaderboard_<date>_<time>.json`. If it can't write that
+  backup, it doesn't clear anything.
+- **Undoing a reset:** close the game, copy the backup file over
+  `leaderboard.json`, and start the game again.
 
 ## Customising
 
