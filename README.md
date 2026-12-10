@@ -124,7 +124,8 @@ leaderboard.
 | `+` / `-` | Anywhere | Sensitivity |
 | `P` | Anywhere | Share photos on/off |
 | `Enter` / `Esc` | Name screen | Save name / skip |
-| `Shift+R` | Menu or leaderboard | Reset the leaderboard (asks first) |
+| `O` | Share screen | Open the photo on this laptop |
+| `A` | Menu or leaderboard | Admin: reset the leaderboard (staff PIN) |
 | `Q` / `Esc` | Menu | Quit |
 
 Start-up options:
@@ -136,25 +137,37 @@ Start-up options:
 
 ## Share photos
 
-Every time a player crashes, the game saves a **1080 × 1920 story card** (the
+Every time a player crashes, the game makes a **1080 × 1920 story card** (the
 size Instagram, Facebook and WhatsApp stories use). The card shows the camera
 image at the moment of the crash with the pillar that got them, the time of
 death, their score and medal, and their name in Competitive mode.
 
-- **Where:** in the `shots/` folder next to `nose_flap.py`, for example
-  `shots/0042_2026-12-10_15-30-12_27pts_Anjali.jpg`.
-- **Finding a player's photo:** the game shows `Photo #0042 saved` after a crash
-  and `Your photo: #0042` on the game-over screen. The file name starts with
-  that number.
-- **Giving it to them:** send the file by AirDrop, Nearby Share, WhatsApp or
-  similar. The score and name stay clear of the bars Instagram puts at the top
-  and bottom of a story.
+Right after the crash (in Competitive mode, after they type their name), the
+game shows the card full size on screen. Players take a picture of the screen
+with their phone and post it to their story.
+
+On the share screen:
+
+- `SPACE` plays again (Practice) or moves on to the leaderboard or the next
+  player (Competitive).
+- `O` opens the card on the laptop in the normal photo viewer. Use the viewer's
+  Share button to AirDrop it (Mac), or send it by Nearby Share or WhatsApp
+  (Windows).
+- `M` goes back to the menu.
+
+Details:
+
+- **Backup copy:** every card is also saved in the `shots/` folder next to
+  `nose_flap.py`, for example
+  `shots/0042_2026-12-10_15-30-12_27pts_Anjali.jpg`. The share screen shows the
+  number (`Photo #0042`), so you can find the file later and send the
+  full-quality version to anyone who asks.
 - **Turning photos off:** press `P`. Always ask before taking someone's photo,
   and turn it off for anyone who says no, including children whose parents say
   no.
-- **Privacy:** cards are only saved on this computer. Nothing is uploaded, and
-  `shots/` is never committed to git. Delete the folder after the event if you
-  don't need it.
+- **Privacy:** nothing is uploaded or sent over the network. Photos stay on
+  the laptop. `shots/` is never committed to git. Delete the folder after the
+  event if you don't need it.
 
 To change the hashtag, add your event name, or turn photos off by default, edit
 these lines near the top of `nose_flap.py`:
@@ -167,6 +180,23 @@ SHARE_EVENT = ""
 
 For example, `SHARE_EVENT = "Khwopa Tech Fest 2026"` prints the event name next
 to the hashtag on every card.
+
+## Resetting the leaderboard
+
+Press `A` (admin) on the menu or the leaderboard screen, type the staff PIN, and
+press `Enter`. `Esc` cancels. After three wrong tries it gives up and keeps the
+scores.
+
+- **Setting the PIN:** change `STAFF_PIN` near the top of `nose_flap.py`
+  (ask the team for the current one), or set the `KHWOPPY_PIN`
+  environment variable so the PIN isn't saved in the code:
+  - Windows (PowerShell): `$env:KHWOPPY_PIN = "7391"; .venv\Scripts\python nose_flap.py`
+  - macOS / Linux: `KHWOPPY_PIN=7391 .venv/bin/python nose_flap.py`
+- **Nothing is lost.** Before clearing, the game saves the old board to
+  `leaderboard_backups/leaderboard_<date>_<time>.json`. If it can't write that
+  backup, it doesn't clear anything.
+- **Undoing a reset:** close the game, copy the backup file over
+  `leaderboard.json`, and start the game again.
 
 ## Customising
 
