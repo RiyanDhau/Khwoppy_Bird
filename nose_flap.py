@@ -17,9 +17,12 @@ import json
 import math
 import os
 import random
+import re
 import string
 import sys
+import threading
 import time
+from datetime import datetime
 from types import SimpleNamespace
 
 from functools import lru_cache
@@ -36,6 +39,7 @@ except ImportError:
 #  SETTINGS (everything you might want to tweak lives here)
 # ======================================================================================
 W, H = 480, 640            # game size in pixels
+BASE_W = W
 COL_W = W
 CS = 64                    # character size (longest side)
 R = 20                     # character hit radius (bigger = harder)
@@ -98,6 +102,7 @@ BLOCK_WORD = ["shit", "shitty", "dick", "cock", "ass", "sex", "porn", "rape", "f
 # --- pillar texture geometry ---
 PW = 84                    # pillar texture width
 PX0, PX1 = 10, 74          # pillar hit-box x range inside the texture
+PASS_W = PX1 - PX0 + 1.7 * R
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "assets")
@@ -106,6 +111,14 @@ DATA = os.path.join(HERE, "leaderboard.json")
 FACE_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
                   "face_landmarker/float16/1/face_landmarker.task")
 WIN, BOARD_WIN = "Khwoppy Bird", "Khwoppy Bird - Leaderboard"
+SHOTS_DIR = os.path.join(HERE, "shots")
+SHARE_PHOTOS = True
+SHARE_TAG = "#KhwoppyBird"
+SHARE_EVENT = ""
+CARD_W, CARD_H = 1080, 1920
+CARD_PHOTO_W, CARD_PHOTO_H = 704, 880
+CARD_MASCOT = 190
+CARD_JPEG_QUALITY = 92
 
 # colours (BGR)
 CREAM, INK = (227, 246, 253), (14, 20, 32)
@@ -115,6 +128,8 @@ SAL_L, SAL, SAL_D = (58, 72, 88), (34, 44, 56), (18, 22, 29)
 TILE_L, TILE, TILE_D = (74, 92, 124), (50, 62, 90), (26, 32, 46)
 STONE_L, STONE, STONE_D = (176, 184, 188), (140, 150, 156), (86, 96, 104)
 VOID = (10, 12, 15)
+CARD_STAMP = (40, 150, 255)
+CARD_WOOD_L = (92, 112, 134)
 
 
 # ======================================================================================
@@ -179,9 +194,9 @@ def grad(length, thickness, stops, vertical):
 
 
 def _font_path(kind):
-    """Bundled Poppins first (assets/fonts), then Segoe UI on Windows."""
+    """Bundled Poppins first (fonts/ or assets/fonts), then Segoe UI on Windows."""
     name = "Poppins-Bold.ttf" if kind == "bold" else "Poppins-Medium.ttf"
-    for p in (os.path.join(ASSETS, "fonts", name),
+    for p in (os.path.join(HERE, "fonts", name), os.path.join(ASSETS, "fonts", name),
               r"C:\Windows\Fonts\segoeuib.ttf" if kind == "bold" else r"C:\Windows\Fonts\segoeui.ttf"):
         if os.path.isfile(p):
             return p
@@ -386,13 +401,14 @@ def _bricks(t, rng, x0, x1, y0, y1, course=5, length=15):
     t[y0:y1, x0:x1, :3] = np.clip(t[y0:y1, x0:x1, :3] * _side_light(x1 - x0), 0, 255).astype(np.uint8)
 
 
-def _timber_band(t, x0, x1, y0, h):
+def _timber_band(t, x0, x1, y0, h, pitch=5):
     _fill(t, x0, x1, y0, y0 + h, SAL)
     _fill(t, x0, x1, y0, y0 + 1, SAL_L)
     _fill(t, x0, x1, y0 + h - 1, y0 + h, SAL_D)
-    for x in range(x0 + 3, x1 - 2, 5):
-        _fill(t, x, x + 2, y0 + 3, y0 + h - 3, SAL_D)
-        _fill(t, x, x + 2, y0 + 3, y0 + 4, SAL_L)
+    tooth, inset = max(2, pitch * 2 // 5), max(3, h // 8)
+    for x in range(x0 + 3, x1 - 2, pitch):
+        _fill(t, x, x + tooth, y0 + inset, y0 + h - inset, SAL_D)
+        _fill(t, x, x + tooth, y0 + inset, y0 + inset + max(1, h // 10), SAL_L)
     t[y0:y0 + h, x0:x1, :3] = np.clip(t[y0:y0 + h, x0:x1, :3] * _side_light(x1 - x0, 1.1, 0.85), 0, 255).astype(np.uint8)
 
 
@@ -553,6 +569,7 @@ def load_character():
 
 
 def load_assets():
+    _card_backdrop()
     pillar, plinth = make_pillar(), make_plinth()
     bg = load_background()
     return {"bg": bg, "bg_dim": (bg * 0.3).astype(np.uint8), "tint": np.full((H, W, 3), (40, 110, 235), np.uint8),
@@ -755,6 +772,190 @@ def draw_board(A, rows, hl=None, title="LEADERBOARD", sub=None, footer=None, bg=
     return f
 
 
+def _tile_rows(t, rng, x0, x1, y0, y1, row_h, tile_w):
+    _fill(t, x0, x1, y0, y1, TILE)
+    for row, y in enumerate(range(y0, y1, row_h)):
+        yb = min(y1, y + row_h)
+        for x in range(x0 - (row % 2) * tile_w // 2, x1, tile_w):
+            l, r = max(x0, x), min(x1, x + tile_w)
+            if r <= l:
+                continue
+            _shade(t, l, r, y, yb, rng.uniform(0.85, 1.12))
+            _shade(t, l, r, y, y + max(1, row_h // 6), 1.15)
+            _fill(t, l, min(r, l + max(1, tile_w // 14)), y, yb, TILE_D)
+            cv2.ellipse(t, ((l + r) // 2, yb - row_h // 4), (max(2, (r - l) // 2 - 3), row_h // 4), 0, 0, 180,
+                        TILE_D + (255,), max(2, row_h // 8), cv2.LINE_AA)
+
+
+def _stone_steps(t, rng, y0, steps):
+    y = y0
+    for i, (inset, h) in enumerate(steps):
+        x0, x1 = inset, t.shape[1] - inset
+        _fill(t, x0, x1, y, y + h, STONE)
+        for bx in range(x0 - (i % 2) * 90, x1, 180):
+            l, r = max(x0, bx + 2), min(x1, bx + 180)
+            if r > l:
+                _shade(t, l, r, y, y + h, rng.uniform(0.9, 1.08))
+            if x0 < bx < x1:
+                _fill(t, bx, bx + 2, y, y + h, STONE_D)
+        _fill(t, x0, x1, y, y + 3, STONE_L)
+        _fill(t, x0, x1, y + h - 4, y + h, STONE_D)
+        y += h
+
+
+@lru_cache(maxsize=1)
+def _card_backdrop():
+    t = np.zeros((CARD_H, CARD_W, 4), np.uint8)
+    rng = np.random.RandomState(21)
+    _bricks(t, rng, 0, CARD_W, 0, CARD_H, course=24, length=72)
+    t[:, :, :3] = (t[:, :, :3] * 0.36).astype(np.uint8)
+    _tile_rows(t, rng, 0, CARD_W, 0, 120, 30, 46)
+    _timber_band(t, 0, CARD_W, 120, 34, pitch=24)
+    _shade(t, 0, CARD_W, 154, 178, 0.55)
+    _timber_band(t, 0, CARD_W, CARD_H - 150, 30, pitch=24)
+    _stone_steps(t, rng, CARD_H - 120, [(40, 50), (0, 70)])
+    _grain(t, rng, 3.0)
+    yy, xx = np.mgrid[0:CARD_H, 0:CARD_W].astype(np.float32)
+    vignette = 1.0 - 0.35 * (((xx - CARD_W / 2) / (CARD_W / 2)) ** 2 + ((yy - CARD_H / 2) / (CARD_H / 2)) ** 2) / 2
+    t[:, :, :3] = np.clip(t[:, :, :3] * vignette[..., None], 0, 255).astype(np.uint8)
+    return t
+
+
+def _dentils(t, x0, x1, y0, h, tooth=20, gap=12):
+    _fill(t, x0, x1, y0, y0 + h, SAL_D)
+    for x in range(x0 + gap // 2, x1 - tooth, tooth + gap):
+        _fill(t, x, x + tooth, y0 + 3, y0 + h - 5, SAL_L)
+        _fill(t, x + tooth - 4, x + tooth, y0 + 3, y0 + h - 5, SAL)
+        _fill(t, x, x + tooth, y0 + h - 5, y0 + h - 3, SAL_D)
+
+
+def _beam(t, x0, x1, y0, h, ear):
+    _fill(t, x0, x1, y0, y0 + h, SAL_L)
+    _fill(t, x0, x1, y0, y0 + 3, CARD_WOOD_L)
+    _fill(t, x0, x1, y0 + h - 3, y0 + h, SAL_D)
+    for x in (x0, x1 - ear):
+        _shade(t, x, x + ear, y0 + 3, y0 + h - 3, 0.82)
+        _fill(t, x + ear // 2 - 2, x + ear // 2 + 2, y0 + 6, y0 + h - 6, SAL_D)
+
+
+def _window_frame(t, x0, y0, x1, y1, frame=26, ear=70, beam=30, teeth=26):
+    _fill(t, x0 - frame - 4, x1 + frame + 4, y0 - frame - 4, y1 + frame + 4, SAL_D)
+    _fill(t, x0 - frame, x1 + frame, y0 - frame, y1 + frame, SAL_L)
+    _fill(t, x0 - frame, x1 + frame, y0 - frame, y0 - frame + 3, CARD_WOOD_L)
+    _fill(t, x0 - frame, x0 - frame + 3, y0 - frame, y1 + frame, CARD_WOOD_L)
+    for inset in (8, 16):
+        cv2.rectangle(t, (x0 - frame + inset, y0 - frame + inset), (x1 + frame - inset - 1, y1 + frame - inset - 1),
+                      SAL_D + (255,), 2)
+    _fill(t, x0 - 3, x1 + 3, y0 - 3, y1 + 3, SAL_D)
+    lx0, lx1 = x0 - frame - ear, x1 + frame + ear
+    _dentils(t, lx0 + 12, lx1 - 12, y0 - frame - beam - teeth, teeth)
+    _beam(t, lx0, lx1, y0 - frame - beam, beam, ear)
+    _beam(t, lx0, lx1, y1 + frame, beam, ear)
+    _fill(t, lx0 + 8, lx1 - 8, y1 + frame + beam, y1 + frame + beam + 8, SAL_D)
+
+
+@lru_cache(maxsize=4)
+def _character_art(size):
+    p = find_asset("character")
+    img = cv2.imread(p, cv2.IMREAD_UNCHANGED) if p else None
+    if img is None:
+        return None
+    img = to_bgra(img)
+    s = size / max(img.shape[:2])
+    return cv2.resize(img, (max(1, round(img.shape[1] * s)), max(1, round(img.shape[0] * s))),
+                      interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+
+
+def _death_photo(frame, cx, cy, w, h):
+    fh, fw = frame.shape[:2]
+    cw = min(fw, round(fh * w / h))
+    ch = min(fh, round(cw * h / w))
+    x0 = int(max(0, min(fw - cw, cx - cw / 2)))
+    y0 = int(max(0, min(fh - ch, cy - ch / 2)))
+    photo = cv2.resize(frame[y0:y0 + ch, x0:x0 + cw], (w, h), interpolation=cv2.INTER_CUBIC)
+    soft = cv2.GaussianBlur(photo, (0, 0), 2.0)
+    return cv2.addWeighted(photo, 1.35, soft, -0.35, 0)
+
+
+def _text_width(s, scale, th):
+    kind = "bold" if th >= 2 else "medium"
+    f = _font(kind, max(10, int(round(scale * 32))))
+    if f is None:
+        return cv2.getTextSize(s, cv2.FONT_HERSHEY_DUPLEX, scale, th)[0][0]
+    return int(f.getlength(s))
+
+
+def make_card(A, death, name=None):
+    t = _card_backdrop().copy()
+    cx = CARD_W // 2
+    px0, py0 = (CARD_W - CARD_PHOTO_W) // 2, 462
+    px1, py1 = px0 + CARD_PHOTO_W, py0 + CARD_PHOTO_H
+    _window_frame(t, px0, py0, px1, py1)
+    card = t[:, :, :3].copy()
+    card[py0:py1, px0:px1] = _death_photo(death["frame"], death["x"], death["y"], CARD_PHOTO_W, CARD_PHOTO_H)
+    stamp = death["when"].strftime("%d %b %Y  %H:%M").upper()
+    text_r(card, "TIME OF DEATH", px1 - 26, py1 - 82, 0.7, 1, CARD_STAMP)
+    text_r(card, stamp, px1 - 26, py1 - 42, 1.05, 2, CARD_STAMP)
+
+    text(card, "KHWOPPY BIRD", (cx, 258), 2.7, 3)
+    text(card, "Fly with your nose!", (cx, 328), 1.2, 1, BRASS_L)
+    art = _character_art(CARD_MASCOT)
+    if art is None:
+        art = cv2.resize(A["sprite"], (CARD_MASCOT, CARD_MASCOT), interpolation=cv2.INTER_CUBIC)
+    overlay(card, art, px1 + 70 - art.shape[1] // 2, py0 - 74 - art.shape[0] + 20)
+
+    y = py1 + 112
+    if name:
+        text(card, name, (cx, y), 1.5, 2)
+        y += 96
+    else:
+        y += 50
+    score = str(death["score"])
+    m = medal_for(death["score"])
+    sw = _text_width(score, 3.4, 3)
+    medal_r, gap = 40, 34
+    left = cx - (sw + (2 * medal_r + gap if m is not None else 0)) // 2
+    if m is not None:
+        draw_medal(card, left + medal_r, y + 10, medal_r, m)
+        left += 2 * medal_r + gap
+    text_l(card, score, left, y, 3.4, 3, BRASS_L)
+    air = f"{death['flew']:.1f} s in the air"
+    stats = f"{MEDALS[m][1]} MEDAL  \u00b7  {air}" if m is not None else air
+    text(card, stats, (cx, y + 84), 0.95, 1, MEDALS[m][2] if m is not None else CREAM)
+
+    text(card, "Can you beat my score?", (cx, CARD_H - 226), 1.15, 2)
+    tag = "  \u00b7  ".join(s for s in (SHARE_TAG, SHARE_EVENT) if s)
+    if tag:
+        text(card, tag, (cx, CARD_H - 176), 0.95, 1, BRASS_L)
+    return card
+
+
+def card_filename(no, when, score, name=None):
+    tag = re.sub(r"[^A-Za-z0-9_-]+", "-", name or "").strip("-")
+    return f"{no:04d}_{when:%Y-%m-%d_%H-%M-%S}_{score}pts" + (f"_{tag}" if tag else "") + ".jpg"
+
+
+def next_shot_number(folder):
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 1
+    return max((int(m.group(1)) for n in names if (m := re.match(r"(\d+)_", n))), default=0) + 1
+
+
+def write_card(path, card):
+    ok, buf = cv2.imencode(".jpg", card, [cv2.IMWRITE_JPEG_QUALITY, CARD_JPEG_QUALITY])
+    if not ok:
+        print("Could not encode share card:", path)
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(buf.tobytes())
+        print("Saved share card:", path)
+    except OSError as e:
+        print("Could not save share card:", e)
+
 # ======================================================================================
 #  the game itself (all the state + rules)
 # ======================================================================================
@@ -778,6 +979,9 @@ class Game:
         self.name_buf = self.name_err = self.note = self.board_msg = ""
         self.name_t, self.hl, self.board_next = 0, None, False
         self.full = self.quit = False
+        self.photos = SHARE_PHOTOS
+        self.death = None
+        self.shot_no = next_shot_number(SHOTS_DIR)
         self.reset_run()
 
     # ---- flow helpers ----
@@ -786,6 +990,7 @@ class Game:
         self.tilt, self.pipes, self.score, self.spawned = 0.0, [], 0, 0
         self.speed = SPEED0
         self.popups = []
+        self.run_t, self.last_shot = 0.0, None
         self.rng = random.Random()                             # fresh course every run
         self.terrain = PerlinNoise(self.rng.randrange(1 << 30),
                                    self.rng.randint(3, 5), self.rng.uniform(0.45, 0.65))
@@ -821,6 +1026,7 @@ class Game:
         self.timer, self.last_n, self.state = 0.0, None, "count"
 
     def go_menu(self, now):
+        self.save_card(now)
         self.state, self.menu_t0 = "menu", now
         self.lock = None
         self.reset_run()
@@ -939,8 +1145,28 @@ class Game:
             self.state = "over"
         elif self.fin > 0:
             self.state, self.name_buf, self.name_err, self.name_t = "name", "", "", now
+            return
         else:
             self.note, self.state = "No score this time", "next"
+        self.save_card(now)
+
+    def capture_death(self):
+        if not self.photos:
+            self.death = None
+            return
+        frame = render(self.A, self.pipes, self.bird_x, self.bird_y, self.tilt, self.score, self.camera_bg, False)
+        self.death = {"frame": frame, "x": self.bird_x, "y": self.bird_y, "score": self.score,
+                      "flew": self.run_t, "when": datetime.now()}
+
+    def save_card(self, now, name=None):
+        death, self.death = self.death, None
+        if death is None:
+            return
+        no, self.shot_no = self.shot_no, self.shot_no + 1
+        path = os.path.join(SHOTS_DIR, card_filename(no, death["when"], death["score"], name))
+        threading.Thread(target=write_card, args=(path, make_card(self.A, death, name))).start()
+        self.last_shot = no
+        self.say(f"Photo #{no:04d} saved", now, 5)
 
     # ---- per-frame update ----
     def _track(self, dt, face):
@@ -1011,6 +1237,7 @@ class Game:
         elif st == "play":
             if not self.use_mouse and face is None:
                 return                                          # face lost: pause the whole game (fair!)
+            self.run_t += dt / 60
             prev_x, prev = self.bird_x, self.bird_y
             self._track(dt, face)
             self.tilt = max(-0.5, min(0.7, (self.bird_y - prev) * 0.08))
@@ -1019,9 +1246,9 @@ class Game:
             else:                                               # after that: speed keeps scaling with the score
                 by_score = SPEED_AT_RAMP + (self.score - SPEED_RAMP_SCORE) * SPEED_PER_POINT
                 self.speed = min(SPEED_MAX, by_score)
-            if not self.pipes or self.pipes[-1]["x"] < W - self.next_spacing:
+            if not self.pipes or self.pipes[-1]["x"] < W - PASS_W - (self.next_spacing - PASS_W) * W / BASE_W:
                 self.pipes.append(self.new_pipe())
-            speed = self.speed * dt
+            speed = self.speed * dt * W / BASE_W
             x_lo = min(prev_x, self.bird_x) - R * .85            # swept horizontally, so a fast nose
             x_hi = max(prev_x, self.bird_x) + R * .85            # cannot tunnel through a pillar
             for p in self.pipes:
@@ -1030,10 +1257,11 @@ class Game:
                     p["passed"] = True
                     self.scored()
                 half = p["gap"] / 2
-                hit_x = p["x"] + PX0 < x_hi and p["x"] + PX1 > x_lo
+                hit_x = p["x"] + PX0 < x_hi and p["x"] + speed + PX1 > x_lo
                 if hit_x and (self.bird_y - R * .85 < p["gap_y"] - half or self.bird_y + R * .85 > p["gap_y"] + half):
                     self.fin = self.score
                     self.best = max(self.best, self.score)
+                    self.capture_death()
                     self.state, self.timer = "dying", 0.0
                     self.sfx.play("hit")
                     break
@@ -1046,6 +1274,7 @@ class Game:
 
         elif st == "name" and now - self.name_t > NAME_TIMEOUT:
             self.note, self.state = "Score not saved", "next"
+            self.save_card(now)
 
     def track(self, faces, now, aspect):
         if self.lock is not None and now - self.lock_t > RELOCK_S:
@@ -1083,6 +1312,10 @@ class Game:
         ch = chr(key) if 0 <= key < 256 else ""
         if ch in "fF":
             self.full = not self.full
+        elif ch in "pP":
+            self.photos = not self.photos
+            self.say("Photos " + ("on" if self.photos else "off"), now)
+            self.sfx.play("click")
         elif ch in "sS":
             self.sfx.on = not self.sfx.on
             self.say("Sound " + ("on" if self.sfx.on else "off"), now)
@@ -1127,6 +1360,7 @@ class Game:
         self.name_t = now
         if key == 27:
             self.note, self.state = "Score not saved", "next"
+            self.save_card(now)
         elif key in (8, 127):
             self.name_buf = self.name_buf[:-1]
         elif key in (13, 10):
@@ -1145,6 +1379,7 @@ class Game:
                     self.board_msg = f"You're #{rank}!"
                 self.sfx.play("medal" if rank == 1 else "milestone")
                 self.state, self.board_next = "board", True
+                self.save_card(now, nm)
         elif 32 <= key < 127 and chr(key) in NAME_CHARS and len(self.name_buf) < NAME_MAX:
             if not (key == 32 and not self.name_buf):
                 self.name_buf += chr(key)
@@ -1157,8 +1392,11 @@ class Game:
             return self.draw_menu(now)
         if st == "board":
             foot = "SPACE: next player    M: menu" if self.board_next else "SPACE: back to menu"
-            return draw_board(A, self.lb.best(), self.hl, sub=self.board_msg or None, footer=foot,
-                              bg=self.background(dimmed=True))
+            f = draw_board(A, self.lb.best(), self.hl, sub=self.board_msg or None, footer=foot,
+                           bg=self.background(dimmed=True))
+            if now < self.toast[1]:
+                text(f, self.toast[0], (W // 2, 28), 0.6, 1, BRASS_L)
+            return f
         if st == "name":
             return self.draw_name(now)
         if st == "confirm":
@@ -1237,7 +1475,7 @@ class Game:
             text_l(f, k, col_x(130), 385 + i * 50, 0.9, 2, BRASS_L)
             text_l(f, label, col_x(185), 385 + i * 50, 0.9, 1)
         text(f, "F fullscreen    S sound    + / - sensitivity", (W // 2, H - 52), 0.5, 1)
-        text(f, "Q  quit", (W // 2, H - 26), 0.5, 1)
+        text(f, f"P photos {'on' if self.photos else 'off'}    Q  quit", (W // 2, H - 26), 0.5, 1)
         if now < self.toast[1]:
             text(f, self.toast[0], (W // 2, 28), 0.6, 1, BRASS_L)
         return f
@@ -1258,6 +1496,8 @@ class Game:
         text(f, "SPACE  play again", (W // 2, 480), 0.7, 1)
         text(f, "C  re-center", (W // 2, 515), 0.7, 1)
         text(f, "M  menu", (W // 2, 550), 0.7, 1)
+        if self.last_shot is not None:
+            text(f, f"Your photo: #{self.last_shot:04d}", (W // 2, 600), 0.7, 1, BRASS_L)
 
     def draw_name(self, now):
         f = self.background(dimmed=True)
